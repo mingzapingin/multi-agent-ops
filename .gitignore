@@ -1,0 +1,13 @@
+# Local machine configuration (generated from *.example.yaml; never commit private paths or inventories)
+config.yaml
+core/services.yaml
+mcp/servers.yaml
+mcp/repos.yaml
+
+# Runtime cross-CLI mailbox state
+bus/runtime/
+
+# Python caches & backups
+__pycache__/
+*.pyc
+*.bak-*

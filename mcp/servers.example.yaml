@@ -1,0 +1,25 @@
+# Example MCP server inventory for mcp/bin/mcp_setup.py and check_mcp.py.
+# Copy to `mcp/servers.yaml` (gitignored) and replace with your own MCP servers (NO SECRETS EVER!).
+
+servers:
+  - id: lit_mcp
+    scope: project
+    kind: literature
+    agents: [claude, antigravity]
+    transport: http
+    url: https://mcp.example.org/mcp
+    helper: /ABS/PATH/TO/headers_helper.sh     # prints {"X-API-Key": "..."} from ~/.config/<service>/credentials.env
+    tool_prefix: mcp__lit_mcp
+    antigravity:
+      workspace_file: .agents/mcp_config.json
+      python: python3
+      bridge: /ABS/PATH/TO/multi-agent-ops/mcp/bin/stdio_http_bridge.py
+      rule: "mcp(lit_mcp/{tool})"
+    tools:
+      allow: [search, lookup, read, status]
+      ask: [history, export]
+      deny: [upload, delete, share, write]
+
+  # Built-in web tools listed here so sealing a repo denies them in Claude settings too.
+  - {id: WebSearch, scope: builtin, kind: literature, agents: [claude], tool_prefix: WebSearch}
+  - {id: WebFetch,  scope: builtin, kind: literature, agents: [claude], tool_prefix: WebFetch}

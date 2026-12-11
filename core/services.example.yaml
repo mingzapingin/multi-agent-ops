@@ -1,0 +1,28 @@
+# Example key & login inventory for core/bin/sync_agents.py and check_agents.py.
+# Copy to `core/services.yaml` (gitignored) and fill in your real service paths (NO SECRETS EVER!).
+
+home: ~
+
+# Services that have a key file on disk (recommended layout: ~/.config/<service>/credentials.env, mode 700/600).
+services:
+  - id: example_api
+    key_file: ~/.config/example_api/credentials.env
+    purpose: Example read-only public API
+    content_may_reach: [anthropic, google]   # providers permitted by service terms (empty = none)
+    terms_status: reviewed
+
+# Sensitive login / identity paths every agent must be denied reading or editing.
+protected_paths:
+  - ~/.env
+  - ~/.ssh/
+  - ~/.gnupg/
+  - ~/.claude/.credentials.json
+  - ~/.codex/auth.json
+  - ~/.gemini/antigravity-cli/antigravity-oauth-token
+  - ~/.config/antigravity/
+
+# Extra globs scanned by directory listing only (never opened) to catch unregistered keys automatically.
+discover:
+  - ~/.config/*/credentials*
+  - ~/.netrc
+  - ~/.cache/huggingface/token

@@ -1,0 +1,12 @@
+# Example task registry. Only the human sets `status` (active | on_hold | complete | closed) and `order`.
+tasks:
+  - id: task1
+    title: Baseline reproduction
+    status: complete
+    tag: task1-v1
+    state: taskstate/task1/STATE.md
+  - id: task2
+    title: New model architecture
+    status: active
+    order: 1
+    state: taskstate/task2/STATE.md

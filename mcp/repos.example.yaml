@@ -1,0 +1,13 @@
+# Example per-repo MCP registry. Copy to `mcp/repos.yaml` (gitignored).
+#   mcp_server:  shared | own | no (names a `scope: project` server ID, e.g. `lit_mcp: shared`)
+#   literature:  allowed | sealed (sealed repos deny literature/web servers across Claude, Antigravity, Codex)
+#   antigravity: "yes" = also write <repo>/.agents/mcp_config.json via stdio_http_bridge.py
+
+root: ~/projects
+
+# Name of the primary project MCP server in servers.yaml governed by per-repo rows below.
+primary_server: lit_mcp
+
+repos:
+  - {path: research-app,  server: shared, literature: allowed, antigravity: "yes"}
+  - {path: sealed-eval,   server: "no",   literature: sealed}

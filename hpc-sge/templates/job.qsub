@@ -1,0 +1,23 @@
+#!/bin/bash
+# <one line: what this job does>.
+# Sizing basis: <measured run: N items in T s, M GB peak on K cores>, x1.5-2 headroom -> h_rt, mem_per_core.
+# Validate before first use: qsub -w v <this file>
+#$ -P YOUR_PROJECT
+#$ -N CHANGE_ME
+#$ -pe omp 2
+#$ -l h_rt=00:15:00
+#$ -l mem_per_core=4G
+#$ -j y
+#$ -o /PATH/TO/REPO/logs/$JOB_NAME.o$JOB_ID
+#$ -wd /PATH/TO/REPO
+set -euo pipefail
+
+export OMP_NUM_THREADS=${NSLOTS:-1} OPENBLAS_NUM_THREADS=${NSLOTS:-1} MKL_NUM_THREADS=${NSLOTS:-1}
+export XDG_CACHE_HOME="$PWD/.cache" MPLCONFIGDIR="$PWD/.cache/matplotlib" NUMBA_CACHE_DIR="$PWD/.cache/numba"
+
+echo "start $(date '+%F %T') host=$(hostname -s) job=$JOB_ID slots=${NSLOTS:-1} cwd=$PWD git=$(git rev-parse --short HEAD 2>/dev/null || echo none)"
+
+echo "stage 1 $(date +%T)"
+# <command>
+
+echo "done $(date '+%F %T')"

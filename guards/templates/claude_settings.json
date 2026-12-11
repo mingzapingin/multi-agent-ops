@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(*git clean*)",
+      "Bash(*git stash*)",
+      "Bash(*--no-verify*)",
+      "Bash(*git commit -n*)",
+      "Bash(*git checkout*wt/*)",
+      "Bash(*git switch*)",
+      "Bash(*git merge *wt/*)",
+      "Bash(*git reset*wt/*)",
+      "Bash(*ooksPath*)",
+      "Bash(*ookspath*)"
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+# Local configuration for multi-agent-ops.
+# Copy to `config.yaml` (gitignored) and customize for your machine.
+
+# Root directory containing your project repositories (used by bus.py for address derivation and mcp/ for repo lookup).
+workspace_root: ~/projects
+
+# Directories that map to the special `supervisor` bus address (in addition to `BUS_ADDR=supervisor` env override).
+# Paths may be absolute or relative to workspace_root.
+supervisor_dirs:
+  - ~/projects
+  - ~/projects/multi-agent-ops
+
+# Python executable used in generated hooks and MCP bridges (must be Python >= 3.11 for sync_agents / mcp_setup).
+python_bin: python3
+
+# Optional packs enabled on this machine (informational for your agent onboarding & audits).
+packs:
+  mcp: false
+  worktrees: false
+  hpc_sge: false
