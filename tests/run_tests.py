@@ -13,6 +13,8 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 REPO = Path(__file__).resolve().parent.parent
 PY = sys.executable
 
@@ -263,4 +265,7 @@ if __name__ == "__main__":
     test_mcp_optional_pack()
     test_hpc_and_worktrees_scripts()
     test_no_secrets_or_hardcoded_home()
+    sys.path.insert(0, str(REPO / "tests"))
+    import security_tests
+    security_tests.main()
     print("ALL TESTS PASSED")

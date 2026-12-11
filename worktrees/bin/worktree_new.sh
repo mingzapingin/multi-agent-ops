@@ -6,6 +6,8 @@ set -euo pipefail
 id=${1:?usage: worktree_new.sh <taskId> [base-branch]}
 case "$id" in ''|.*|*[!a-zA-Z0-9._-]*|*..*) echo "invalid task id: $id" >&2; exit 2 ;; esac
 base=${2:-$(git symbolic-ref --short HEAD 2>/dev/null || echo main)}
+git rev-parse --verify --quiet --end-of-options "$base^{commit}" >/dev/null || { echo "no such base: $base" >&2; exit 2; }
+case "$base" in -*) echo "invalid base: $base" >&2; exit 2 ;; esac
 MAIN=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
 cd "$MAIN"
 wt=.worktrees/$id

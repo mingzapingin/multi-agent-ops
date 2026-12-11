@@ -5,12 +5,29 @@
       "Bash(*git stash*)",
       "Bash(*--no-verify*)",
       "Bash(*git commit -n*)",
+      "Bash(*--no-veri*)",
+      "Bash(*git -* clean*)",
+      "Bash(*git -* stash*)",
       "Bash(*git checkout*wt/*)",
       "Bash(*git switch*)",
       "Bash(*git merge *wt/*)",
       "Bash(*git reset*wt/*)",
       "Bash(*ooksPath*)",
       "Bash(*ookspath*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/ABS/PATH/TO/multi-agent-ops/guards/bin/agy_pretool_guard.py --profile worktrees --format claude",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
