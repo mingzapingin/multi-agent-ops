@@ -4,7 +4,7 @@
 # Root directory containing your project repositories (used by bus.py for address derivation and mcp/ for repo lookup).
 workspace_root: ~/projects
 
-# Directories that map to the special `supervisor` bus address (in addition to `BUS_ADDR=supervisor` env override).
+# Directories that map to the special `supervisor` bus address (start supervisor sessions in one of them; nothing else grants supervisor rights).
 # Paths may be absolute or relative to workspace_root.
 supervisor_dirs:
   - ~/projects

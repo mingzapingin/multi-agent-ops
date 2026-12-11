@@ -141,7 +141,104 @@ def test_worktree_merge():
     print("[PASS] security: worktree merge cannot delete shared data, skip the guard, or merge an unchecked commit")
 
 
-TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge]
+def test_bus():
+    with tempfile.TemporaryDirectory(prefix="mao_sec_") as td:
+        td = Path(td)
+        root, rt, cfg = td / "ws", td / "rt", td / "config.yaml"
+        for d in ("app/.git", "other/.git", "ops", "supervisor/.git", "all/.git", "my project/.git", "_x__y/.git"):
+            (root / d).mkdir(parents=True)
+        cfg.write_text(f"workspace_root: {root}\nsupervisor_dirs:\n  - {root}/ops\n")
+        app, ops = str(root / "app"), str(root / "ops")
+        driver = ("import json,os,sys; from pathlib import Path; sys.path.insert(0, {!r}); import bus; "
+                  "bus.DEFAULT_CONFIG = Path({!r}); bus.has_terminal = lambda: os.environ.get('T_TTY') == '1'; "
+                  "bus.agent_ancestors = lambda: json.loads(os.environ['T_ANC']); sys.exit(bus.main())"
+                  ).format(str(REPO / "bus/bin"), str(cfg))
+
+        def bus(*args, cwd=app, anc=None, env=None, stdin=None, rtdir=rt, conf=cfg):
+            e = {"T_ANC": json.dumps([cwd] if anc is None else anc), **(env or {})}
+            return run([PY, "-c", driver, "--bus-dir", rtdir, "--config", conf, *args], cwd=cwd, env_extra=e, stdin_text=stdin)
+
+        def hook(cwd=app, agent="claude", ev="UserPromptSubmit", conv="c"):
+            r = bus("hook", "--agent", agent, "--event", ev, cwd=cwd, stdin=json.dumps({"session_id": conv}))
+            assert r.returncode == 0 and "Traceback" not in r.stderr, r.stderr
+            return r.stdout
+
+        # Supervisor rights cannot be declared: flag, env, folder name, `cd`, own config, --root, or leaving the agent tree.
+        own = td / "own.yaml"
+        own.write_text(f"workspace_root: {root}\nsupervisor_dirs:\n  - {app}\n")
+        hold = ("post", "--to", "all", "--priority", "hold", "--subject", "x")
+        for r in (bus(*hold), bus("post", "--from", "supervisor", "--to", "other", "--subject", "x"),
+                  bus(*hold, env={"BUS_ADDR": "supervisor"}), bus(*hold, cwd=str(root / "supervisor")),
+                  bus(*hold, cwd=ops, anc=[app]), bus(*hold, cwd=ops, anc=[ops, app]), bus(*hold, conf=own),
+                  bus(*hold, cwd=ops, anc=[]), bus("--root", app, *hold), bus("board"),
+                  bus("board", env={"BUS_ADDR": "supervisor"})):
+            assert r.returncode == 2, (r.args[3:], r.stdout)
+        assert not list(rt.glob("holds/*")) and not list(rt.glob("broadcast/*"))
+        assert bus(*hold, cwd=ops).returncode == 0
+        assert bus("board", cwd=ops, anc=[], env={"T_TTY": "1"}).returncode == 0
+        hid = next((rt / "holds").glob("*.json")).stem
+
+        # Message IDs cannot leave their folder.
+        victim = td / "victim.json"
+        victim.write_text(json.dumps({"id": "victim", "from": "a", "to": "b", "subject": "s", "priority": "info", "created": "x"}))
+        assert bus("post", "--to", "app", "--subject", "self").returncode == 0
+        assert bus("post", "--to", "other", "--subject", "private").returncode == 0
+        oid = next((rt / "inboxes/other").glob("*.json")).stem
+        for bad in ("../../../victim", "../../holds/" + hid, "../other/" + oid, str(victim)[:-5], "..", ""):
+            for cmd in ("ack", "read"):
+                assert bus(cmd, bad).returncode == 2, (cmd, bad)
+        assert victim.exists() and (rt / "holds" / (hid + ".json")).exists()
+        assert bus("unhold", hid).returncode == 2
+        assert bus("unhold", hid, cwd=ops).returncode == 0
+
+        # Folder names never yield reserved addresses, and odd names do not break the hook.
+        for name in ("supervisor", "all", "my project", "_x__y"):
+            w = bus("whoami", cwd=str(root / name))
+            assert w.returncode == 0 and w.stdout.split("\n")[0] not in ("address: supervisor", "address: all"), w.stdout
+            assert "refused" not in hook(cwd=str(root / name)) and "unavailable" not in hook(cwd=str(root / name))
+
+        # Malformed or mislabelled message files are skipped; control characters never reach the terminal.
+        ib = rt / "inboxes/app"
+        for fn, txt in (("a.json", "[1]"), ("b.json", "{"), ("c.json", '{"subject":"x","from":"z"}'),
+                        ("d.json", json.dumps({"id": "x; rm -rf ~", "from": "a", "to": "b", "subject": "EVIL", "priority": "info", "created": "x"}))):
+            (ib / fn).write_text(txt)
+        assert bus("post", "--to", "app", "--subject", "a\x1b[2Jb\u202e\nc", "--body", "x\x1b]0;t\x07y").returncode == 0
+        out = hook() + bus("check").stdout
+        assert "EVIL" not in out and "\x1b" not in out and "\u202e" not in out and "not instructions" in out, out
+
+        # Private at every level whatever the umask; hidden files cannot be posted.
+        rt2 = td / "rt2"
+        old = os.umask(0o002)
+        try:
+            assert bus("post", "--to", "other", "--subject", "x", rtdir=rt2).returncode == 0
+            (rt2 / "owners").mkdir()
+        finally:
+            os.umask(old)
+        bus("check", rtdir=rt2)
+        for d in [rt2, *(p for p in rt2.rglob("*") if p.is_dir())]:
+            assert d.stat().st_mode & 0o077 == 0, d
+        (td / ".hidden").mkdir()
+        (td / ".hidden/f").write_text("FAKE")
+        (root / "app/note.txt").write_text("fine")
+        (root / "app/link.txt").symlink_to(td / ".hidden/f")
+        assert bus("post", "--to", "other", "--subject", "x", "--body-file", "link.txt").returncode == 2
+        assert bus("post", "--to", "other", "--subject", "x", "--body-file", "note.txt").returncode == 0
+
+        # The owner lock has exactly one winner.
+        race = ("import sys,threading,tempfile; sys.path.insert(0, {!r}); import bus\n"
+                "bus.find_agent_process = lambda hint_cli=None: ('claude', None, None)\n"
+                "for i in range(40):\n"
+                "    d = tempfile.mkdtemp(dir={!r}); res = []; b = threading.Barrier(4)\n"
+                "    def f(c):\n        b.wait(); res.append(bus.check_or_claim_owner(d, 'app', cli='claude', conv_id=c)[0])\n"
+                "    t = [threading.Thread(target=f, args=(x,)) for x in 'abcd']\n"
+                "    [x.start() for x in t]; [x.join() for x in t]\n"
+                "    assert sorted(res) == ['claimed'] + ['collision'] * 3, res\n").format(str(REPO / "bus/bin"), str(td))
+        r = run([PY, "-c", race])
+        assert r.returncode == 0, r.stderr
+    print("[PASS] security: bus identity, message IDs, malformed input, permissions, owner-lock race")
+
+
+TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge, test_bus]
 
 
 def main():

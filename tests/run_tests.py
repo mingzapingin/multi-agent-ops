@@ -137,15 +137,20 @@ def test_bus():
         (root / "app/.worktrees/task2").mkdir(parents=True)
         (root / "ops").mkdir(parents=True)
         cfg.write_text(f"workspace_root: {root}\nsupervisor_dirs:\n  - {root}\n  - {root}/ops\n")
-        base = [PY, str(REPO / "bus/bin/bus.py"), "--bus-dir", str(bus_dir), "--config", str(cfg)]
+        # The sender is derived from where the calling agent was started, so the tests set that directly.
+        driver = ("import json,os,sys; from pathlib import Path; sys.path.insert(0, {!r}); import bus; "
+                  "bus.DEFAULT_CONFIG = Path({!r}); bus.agent_ancestors = lambda: [os.getcwd()]; sys.exit(bus.main())"
+                  ).format(str(REPO / "bus/bin"), str(cfg))
+        base = [PY, "-c", driver, "--bus-dir", str(bus_dir), "--config", str(cfg)]
+        sup, task1 = str(root / "ops"), str(root / "app/.worktrees/task1")
 
         assert "address: supervisor" in run([*base, "whoami", "--cwd", str(root / "ops")]).stdout
         assert "address: app/task1" in run([*base, "whoami", "--cwd", str(root / "app/.worktrees/task1/src")]).stdout
         assert "address: app" in run([*base, "whoami", "--cwd", str(root / "app")]).stdout
 
         # Supervisor-only gates
-        assert run([*base, "post", "--from", "app/task1", "--to", "all", "--subject", "no"]).returncode == 2
-        assert run([*base, "board", "--from", "app/task1"]).returncode == 2
+        assert run([*base, "post", "--to", "all", "--subject", "no"], cwd=task1).returncode == 2
+        assert run([*base, "board"], cwd=task1).returncode == 2
 
         # Idle hook = 0 tokens
         pay1 = json.dumps({"cwd": str(root / "app/.worktrees/task1"), "conversationId": "c1", "invocationNum": 0})
@@ -153,7 +158,7 @@ def test_bus():
         assert json.loads(r.stdout) == {}
 
         # Post + header-only ping + debounce + read --ack
-        rp = run([*base, "post", "--from", "supervisor", "--to", "app/task1", "--subject", "Go ahead", "--body", "HIDDEN_BODY"])
+        rp = run([*base, "post", "--to", "app/task1", "--subject", "Go ahead", "--body", "HIDDEN_BODY"], cwd=sup)
         assert rp.returncode == 0
         mid = rp.stdout.split()[1]
         r_inv1 = run([*base, "hook", "--agent", "agy", "--event", "PreInvocation", "--state-dir", str(state_dir)],

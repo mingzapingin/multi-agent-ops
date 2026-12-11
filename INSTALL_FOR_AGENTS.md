@@ -63,4 +63,4 @@ For each project repo the user wants managed:
 
 ## Step 6 — 30-second live smoke test (after restarting CLIs)
 1. In an onboarded repo, confirm `git stash list` is blocked before execution and `git status -sb` passes.
-2. Post a test ping via `bus/bin/bus.py post --from supervisor --to <repo> --subject "Bus smoke test"`, send a prompt in that repo's Claude or Antigravity session, verify the 1-line header ping arrives once and debounces to 0 tokens on the next turn, then `bus.py ack <id>`.
+2. From a supervisor directory (your own terminal, or a session started there), post a test ping via `bus/bin/bus.py post --to <repo> --subject "Bus smoke test"`, send a prompt in that repo's Claude or Antigravity session, verify the 1-line header ping arrives once and debounces to 0 tokens on the next turn, then `bus.py ack <id>`.
