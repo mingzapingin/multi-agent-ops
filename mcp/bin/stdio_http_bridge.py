@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Generic MCP stdio <-> Streamable HTTP bridge with local headersHelper & tool-tier enforcement.
 
-  stdio_http_bridge.py --server <id> [--helper PATH] [--url URL] [--servers FILE] [--repos FILE]
+  stdio_http_bridge.py --server <id> [--helper PATH]
 
 - Runs the configured headersHelper once and holds headers strictly in memory (never printed, logged, or passed in argv/env).
-- Enforces servers.yaml's allow + ask tiers on both tools/list and tools/call.
+- Enforces servers.yaml's allow + ask tiers on both tools/list and tools/call; other methods (resources, prompts, ...)
+  are refused unless the server's `bridge_methods` in servers.yaml lists them.
 - Attaches or drops id-less server replies (which break strict Go MCP clients).
-- Refuses to send a registered helper's headers to an unregistered --url.
+- The address comes only from the installed servers.yaml, and --helper must be registered there or in repos.yaml: no
+  option can send a key anywhere else. A helper that fails its helper_sha256 pin is not run.
+- Never sends a plain-http request through a proxy, where the key would be readable.
 """
 import argparse
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -25,8 +27,7 @@ import _mcp as M  # noqa: E402
 
 OUT_LOCK = threading.Lock()
 STATE = {"session": None, "protocol": None, "headers": None}
-LIST_IDS = set()
-LIST_LOCK = threading.Lock()
+BASE_METHODS = {"initialize", "ping", "tools/list", "tools/call", "logging/setLevel"}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -36,11 +37,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPENER = urllib.request.build_opener(_NoRedirect())
+def _opener():
+    # https goes through a proxy as an encrypted tunnel; plain http (localhost only) would hand the proxy the key.
+    https = urllib.request.getproxies().get("https")
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"https": https} if https else {}), _NoRedirect())
+
+
+OPENER = _opener()
 
 
 def validate_url(url):
     u = urllib.parse.urlparse(url)
+    if "@" in u.netloc or not u.hostname:
+        return False
     if u.scheme == "https" and u.netloc:
         return True
     if u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1"):
@@ -75,7 +84,8 @@ def load_headers(helper):
         return None
     try:
         h = json.loads(r.stdout)
-        assert isinstance(h, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in h.items())
+        if not (isinstance(h, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in h.items())):
+            raise ValueError
         return h
     except Exception as e:
         log(f"headers helper output invalid ({type(e).__name__})")
@@ -83,6 +93,10 @@ def load_headers(helper):
 
 
 def outgoing(msg, permitted, ctx=None):
+    if isinstance(msg, list):
+        for m in msg:
+            outgoing(m, permitted, ctx)
+        return
     if not isinstance(msg, dict):
         return
     if "method" not in msg and msg.get("id") is None:
@@ -92,13 +106,11 @@ def outgoing(msg, permitted, ctx=None):
             return
     if ctx and "method" not in msg and msg.get("id") == ctx["id"]:
         ctx["answered"] = True
-    mid = msg.get("id")
-    if "method" not in msg and mid is not None:
-        with LIST_LOCK:
-            hit = mid in LIST_IDS
-            LIST_IDS.discard(mid)
-        if hit and isinstance(msg.get("result"), dict) and isinstance(msg["result"].get("tools"), list):
-            msg["result"]["tools"] = [t for t in msg["result"]["tools"] if t.get("name") in permitted]
+    # Filter every tool list, whatever id the server put on the reply.
+    if isinstance(msg.get("result"), dict) and "tools" in msg["result"]:
+        tools = msg["result"]["tools"]
+        msg["result"]["tools"] = [t for t in tools if isinstance(t, dict) and t.get("name") in permitted] \
+            if isinstance(tools, list) else []
     emit(msg)
 
 
@@ -161,42 +173,50 @@ def post(url, msg, permitted):
         error_reply(msg, -32603, f"bridge error: {type(e).__name__}")
 
 
-def handle(url, msg, permitted):
-    if msg.get("method") == "tools/call":
-        name = (msg.get("params") or {}).get("name")
-        if name not in permitted:
+def handle(url, msg, permitted, methods=frozenset(BASE_METHODS)):
+    method = msg.get("method")
+    if "method" in msg and not (isinstance(method, str) and (method in methods or method.startswith("notifications/"))):
+        log(f"refused method {method!r}")
+        error_reply(msg, -32601, f"method {method!r} is not enabled on this bridge")
+        return
+    if method == "tools/call":
+        params = msg.get("params")
+        name = params.get("name") if isinstance(params, dict) else None
+        if not isinstance(name, str) or name not in permitted:
             log(f"refused tools/call {name!r}")
             error_reply(msg, -32602, f"tool {name!r} is not permitted by servers.yaml tiers")
             return
-    if msg.get("method") == "tools/list" and "id" in msg:
-        with LIST_LOCK:
-            LIST_IDS.add(msg["id"])
     post(url, msg, permitted)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--server", help="server id in servers.yaml (default: primary_server)")
-    ap.add_argument("--helper")
-    ap.add_argument("--url")
-    ap.add_argument("--servers")
-    ap.add_argument("--repos")
+    ap.add_argument("--helper", help="a helper registered in servers.yaml or repos.yaml (default: the server's own)")
     a = ap.parse_args()
-    reg = M.Registry(a.servers, a.repos)
-    srv = reg.servers[a.server] if a.server else reg.primary
-    helper = os.path.expanduser(a.helper or srv["helper"])
-    url = a.url or srv["url"]
+    reg = M.Registry()
+    sid = a.server or reg.primary_id
+    if sid not in reg.servers or not reg.servers[sid].get("url") or not reg.servers[sid].get("helper"):
+        log("refused: unknown server id, or it has no url and helper in servers.yaml")
+        return 2
+    srv = reg.servers[sid]
+    url = srv["url"]
+    # Only this server's own helpers: another server's key must not reach this address.
+    registered = reg.helpers() if sid == reg.primary_id else {M.resolve(srv["helper"]): srv.get("helper_sha256")}
+    helper = M.resolve(a.helper or srv["helper"])
+    if helper not in registered:
+        log("refused: --helper is not registered for this server")
+        return 2
+    why = M.helper_problem(helper, registered[helper])
+    if why:
+        log(f"refused: headers helper {why}")
+        return 2
     if not validate_url(url):
         log("refused: URL must use https:// (or http://localhost for local tests)")
         return 2
-    registered = {str(Path(os.path.expanduser(srv["helper"])).resolve())} | {
-        str(Path(os.path.expanduser(r["helper"])).resolve()) for r in reg.repos if r.get("helper")
-    }
-    if url != srv["url"] and str(Path(helper).resolve()) in registered:
-        log("refused: registered helper may only be used with its registered URL")
-        return 2
+    methods = frozenset(BASE_METHODS | set(srv.get("bridge_methods", [])))
     permitted = set(srv.get("tools", {}).get("allow", []) + srv.get("tools", {}).get("ask", []))
-    STATE["headers"] = load_headers(helper)
+    STATE["headers"] = load_headers(str(helper))
     if STATE["headers"] is None:
         return 3
     threads = []
@@ -212,9 +232,9 @@ def main():
                 continue
             if msg.get("method") == "initialize":
                 STATE["protocol"] = None
-                handle(url, msg, permitted)
+                handle(url, msg, permitted, methods)
             else:
-                t = threading.Thread(target=handle, args=(url, msg, permitted), daemon=True)
+                t = threading.Thread(target=handle, args=(url, msg, permitted, methods), daemon=True)
                 t.start()
                 threads.append(t)
         threads = [t for t in threads if t.is_alive()]

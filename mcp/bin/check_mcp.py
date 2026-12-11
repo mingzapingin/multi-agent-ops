@@ -75,12 +75,11 @@ def check_repo(reg, row):
         if s.get("enableAllProjectMcpServers"):
             rep("FAIL", "repo", f"{tag}: enableAllProjectMcpServers in {nm}")
     if row["literature"] == "sealed":
-        if not (d / ".claude" / "settings.json").exists():
-            rep("OK", "sealed", f"{tag}: claude not active (no .claude/settings.json)")
-        else:
-            deny = st.get("permissions", {}).get("deny", [])
-            miss = [r for r in reg.literature_rules() if r not in deny]
-            rep("FAIL" if miss else "OK", "sealed", f"{tag}: claude literature denied" + (f"; missing {miss}" if miss else ""))
+        deny = st.get("permissions", {}).get("deny", [])
+        miss = [r for r in reg.literature_rules() if r not in deny]
+        rep("FAIL" if miss else "OK", "sealed", f"{tag}: claude literature denied"
+            + (f"; missing {miss} - run mcp_setup.py {tag} --apply" if miss else ""))
+        rep("FAIL" if servers else "OK", "sealed", f"{tag}: .mcp.json servers: {sorted(servers) or 'none'} (want none)")
         if a_want:
             rep("FAIL", "sealed", f"{tag}: antigravity \"yes\" is forbidden in a sealed repo")
         if ag.get("mcpServers"):
@@ -92,8 +91,8 @@ def check_repo(reg, row):
             try:
                 cxd = tomllib.loads(cx_repo.read_text())
                 cx_mcp = list(cxd.get("mcp_servers", {}))
-                cx_web = cxd.get("web_search") not in (None, False, "disabled") or bool(
-                    (cxd.get("features") or {}).get("web_search_request"))
+                # Unset means on: Codex serves cached web results by default.
+                cx_web = cxd.get("web_search") != "disabled"
                 if cx_mcp or cx_web:
                     rep("FAIL", "sealed", f"{tag}: .codex/config.toml allows mcp={cx_mcp} web_search={cx_web} in a sealed repo")
                 else:
@@ -101,7 +100,8 @@ def check_repo(reg, row):
             except Exception as e:
                 rep("FAIL", "sealed", f"{tag}: .codex/config.toml does not parse ({type(e).__name__})")
         else:
-            rep("OK", "sealed", f"{tag}: codex no workspace config")
+            rep("FAIL", "sealed", f"{tag}: codex web search is on by default and .codex/config.toml does not disable it"
+                f" - run mcp_setup.py {tag} --apply")
 
 
 def check_unregistered(reg):
@@ -136,8 +136,9 @@ def check_tools(reg, home):
             rep(level if miss else "OK", "tools", f"claude {tier}: {len(want[tier]) - len(miss)}/{len(want[tier])}")
             extra = [r for r in have if M.governed(r, prefixes) and r not in want[tier]]
             report_extra("tools", f"claude {tier}", tier, extra, want)
-        ok = M.BRIDGE_CLAUDE_DENY in perms.get("deny", [])
-        rep("OK" if ok else "FAIL", "tools", "claude: running bridge by hand denied")
+        miss = [r for r in reg.claude_denies() if r not in perms.get("deny", [])]
+        rep("FAIL" if miss else "OK", "tools", "claude: running the bridge or a headers helper by hand denied"
+            + (f"; missing {miss}" if miss else ""))
     agy = home / ".gemini" / "antigravity-cli" / "settings.json"
     if agy.exists():
         perms = M.load_json(agy).get("permissions", {})
@@ -148,6 +149,17 @@ def check_tools(reg, home):
             rep(level if miss else "OK", "agy", f"{tier}: {len(rules) - len(miss)}/{len(rules)} rules")
             extra = [r for r in have if M.agy_governed(r, reg.primary_id) and r not in rules]
             report_extra("agy", tier, tier, extra, reg.agy_rules())
+
+
+def check_helpers(reg):
+    for path, pin in reg.all_helpers().items():
+        why = M.helper_problem(path, pin)
+        if why:
+            rep("WARN" if why == "not found" else "FAIL", "helper", f"{path}: {why}")
+        elif pin is None:
+            rep("WARN", "helper", f"{path}: not pinned; after reviewing it add helper_sha256: {M.sha256(path)}")
+        else:
+            rep("OK", "helper", f"{path}: matches helper_sha256")
 
 
 def check_agents(reg, home):
@@ -179,6 +191,7 @@ def main():
         check_repo(reg, row)
     check_unregistered(reg)
     check_tools(reg, home)
+    check_helpers(reg)
     check_agents(reg, home)
     bad = [r for r in RES if r[0] != "OK"]
     for level, area, msg in RES:

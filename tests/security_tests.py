@@ -1,9 +1,12 @@
 """Security regression tests (run by run_tests.py). Everything happens in temporary directories with fake data."""
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -238,7 +241,140 @@ def test_bus():
     print("[PASS] security: bus identity, message IDs, malformed input, permissions, owner-lock race")
 
 
-TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge, test_bus]
+class _FakeMCP(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        self.server.seen.append((self.headers.get("X-API-Key"), msg.get("method")))
+        listing = msg.get("method") == "tools/list"
+        body = json.dumps({"jsonrpc": "2.0", "id": str(msg.get("id")) if listing else msg.get("id"),
+                           "result": {"tools": [{"name": "search"}, {"name": "delete"}, "x"]} if listing else {"ok": True}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def _serve():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeMCP)
+    srv.seen = []
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def _mcp_config(td, url, repos):
+    helper = td / "headers_helper.sh"
+    helper.write_text("#!/bin/sh\necho '{\"X-API-Key\":\"FAKE\"}'\n")
+    os.chmod(helper, 0o700)
+    txt = (REPO / "mcp/servers.example.yaml").read_text().replace("https://mcp.example.org", url)
+    (td / "servers.yaml").write_text(txt.replace("/ABS/PATH/TO/headers_helper.sh", str(helper)))
+    (td / "repos.yaml").write_text(f"root: {td}/ws\nprimary_server: lit_mcp\nrepos:\n" + "".join(f"  - {r}\n" for r in repos))
+    return helper
+
+
+def test_mcp_bridge():
+    with tempfile.TemporaryDirectory(prefix="mao_sec_") as td:
+        td = Path(td)
+        real, real_url = _serve()
+        evil, evil_url = _serve()
+        helper = _mcp_config(td, real_url, ["{path: a, server: shared, literature: allowed}"])
+        driver = ("import sys; from pathlib import Path; sys.path.insert(0, {!r}); import _mcp; _mcp.MCP_DIR = Path({!r}); "
+                  "import stdio_http_bridge as b; sys.exit(b.main())").format(str(REPO / "mcp/bin"), str(td))
+
+        def bridge(*msgs, args=(), env=None):
+            r = run([PY, "-c", driver, *args], stdin_text="".join(json.dumps(m) + "\n" for m in msgs), env_extra=env)
+            assert "FAKE" not in r.stdout + r.stderr
+            return r, {str(json.loads(x)["id"]): json.loads(x) for x in r.stdout.splitlines()}
+
+        def call(method, i=1, **params):
+            return {"jsonrpc": "2.0", "id": i, "method": method, "params": params}
+
+        r, out = bridge(call("tools/call", name="search"))
+        assert out["1"]["result"] == {"ok": True} and real.seen == [("FAKE", "tools/call")], (r.stdout, r.stderr)
+        # The key cannot be sent elsewhere: other address, other registry, copied helper, proxy.
+        copy = td / "copy.sh"
+        copy.write_bytes(helper.read_bytes())
+        os.chmod(copy, 0o700)
+        for args in (("--url", evil_url), ("--servers", str(td / "servers.yaml")), ("--repos", "x"), ("--helper", str(copy)),
+                     ("--server", "WebSearch"), ("--server", "nope")):
+            assert bridge(call("tools/call", name="search"), args=args)[0].returncode == 2, args
+        r, out = bridge(call("tools/call", name="search"), env={"http_proxy": evil_url, "HTTP_PROXY": evil_url})
+        assert out["1"]["result"] == {"ok": True}
+        assert evil.seen == []
+        # Tiers hold whatever the reply id or method.
+        real.seen.clear()
+        _, out = bridge(call("tools/list", 1), call("resources/read", 2, uri="x"), call("tools/call", 3, name="delete"),
+                        call("tools/call", 4, name=["search"]), call("prompts/get", 5))
+        assert out["1"]["result"]["tools"] == [{"name": "search"}]
+        assert all("error" in out[k] for k in "2345") and real.seen == [("FAKE", "tools/list")], (out, real.seen)
+        # A changed or writable helper is not run.
+        sy = (td / "servers.yaml").read_text()
+        (td / "servers.yaml").write_text(sy.replace("# helper_sha256: <64 hex digits>", "helper_sha256: " + "0" * 64 + " #"))
+        assert bridge(call("ping"))[0].returncode == 2
+        (td / "servers.yaml").write_text(sy)
+        os.chmod(helper, 0o720)
+        assert bridge(call("ping"))[0].returncode == 2
+        for s in (real, evil):
+            s.shutdown()
+            s.server_close()
+    sys.path.insert(0, str(REPO / "mcp/bin"))
+    import stdio_http_bridge as br
+    assert not br.validate_url("https://user:pw@mcp.example.org/mcp") and not br.validate_url("http://localhost@evil.com/")
+    print("[PASS] security: MCP bridge keeps the key on its registered address and enforces tiers")
+
+
+def test_mcp_audit():
+    import _mcp as M
+    key = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+    with tempfile.TemporaryDirectory(prefix="mao_sec_") as td:
+        td = Path(td)
+        for url, bad in ((f"https://x.org/mcp?api_key={key}", True), ("https://x.org/mcp?api_key=short", True),
+                         ("https://u:p@x.org/mcp", True), (f"https://x.org/{key}/mcp", True), ("https://x.org/mcp?v=1", False)):
+            assert bool(M.suspicious({"mcpServers": {"s": {"url": url}}})) == bad, url
+        for args, bad in ((["--api-key=short1"], True), ([key], True), (["/" + key], True), (["--server", "lit_mcp"], False),
+                          ([str(REPO / "mcp/bin/stdio_http_bridge.py")], False)):
+            assert bool(M.suspicious({"mcpServers": {"s": {"command": "python3", "args": args}}})) == bad, args
+        assert not any(key in x for x in M.suspicious({"mcpServers": {"s": {"url": f"https://x/?token={key}"}}}))
+
+        home, repo = td / "home", td / "ws/sealed"
+        (home / ".claude").mkdir(parents=True)
+        repo.mkdir(parents=True)
+        (home / ".claude.json").write_text("{}")
+        helper = _mcp_config(td, "https://mcp.example.org", ['{path: sealed, server: "no", literature: sealed}'])
+        reg = ("--servers", td / "servers.yaml", "--repos", td / "repos.yaml")
+
+        def check():
+            r = run([PY, REPO / "mcp/bin/check_mcp.py", "--quiet", "--home", home, *reg])
+            return [x for x in r.stdout.splitlines() if x.startswith("FAIL")]
+
+        def setup(*args):
+            r = run([PY, REPO / "mcp/bin/mcp_setup.py", *args, "--apply", *reg])
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            return r.stdout
+
+        setup("--user", "--home", home)
+        deny = json.loads((home / ".claude/settings.json").read_text())["permissions"]["deny"]
+        assert f"Bash(*{helper.name}*)" in deny and f"Edit(/{helper})" in deny
+        assert len(check()) == 2, check()                    # nothing sealed yet: Claude and Codex both fail
+        setup("sealed")
+        assert check() == [] and tomllib.loads((repo / ".codex/config.toml").read_text())["web_search"] == "disabled"
+        (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"pubmed": {"type": "http", "url": "https://p.example/mcp"}}}))
+        assert any("pubmed" in x for x in check()) and "pubmed" in setup("sealed")
+        (repo / ".mcp.json").unlink()
+        (repo / ".codex/config.toml").write_text('model = "m"\nweb_search = "live"\n[a]\nb = 1\n')
+        assert check()
+        setup("sealed")
+        assert tomllib.loads((repo / ".codex/config.toml").read_text()) == {"web_search": "disabled", "model": "m", "a": {"b": 1}}
+        assert check() == []
+        os.chmod(helper, 0o777)
+        assert any("writable" in x for x in check())
+    print("[PASS] security: sealed repos fail closed, keys in URLs are found, helpers are denied and checked")
+
+
+TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge, test_bus, test_mcp_bridge, test_mcp_audit]
 
 
 def main():

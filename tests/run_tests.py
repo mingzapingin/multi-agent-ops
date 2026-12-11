@@ -3,6 +3,7 @@
 
 Runs entirely in temporary directories; never reads or modifies real $HOME or real keys.
 """
+import hashlib
 import json
 import os
 import re
@@ -202,7 +203,12 @@ def test_mcp_optional_pack():
         (home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"permissions": {}}))
 
         servers = Path(td) / "servers.yaml"
-        servers.write_text((REPO / "mcp/servers.example.yaml").read_text())
+        helper = Path(td) / "headers_helper.sh"
+        helper.write_text("#!/bin/sh\necho '{}'\n")
+        os.chmod(helper, 0o700)
+        servers.write_text((REPO / "mcp/servers.example.yaml").read_text()
+                           .replace("/ABS/PATH/TO/headers_helper.sh", str(helper))
+                           .replace("    # helper_sha256: <64 hex digits>", "    helper_sha256: " + hashlib.sha256(helper.read_bytes()).hexdigest() + "  #"))
         repos = Path(td) / "repos.yaml"
         repos.write_text(f"""root: {root}
 primary_server: lit_mcp
@@ -212,8 +218,9 @@ repos:
 """)
         assert run([PY, str(REPO / "mcp/bin/mcp_setup.py"), "--user", "--apply", "--home", str(home),
                     "--servers", str(servers), "--repos", str(repos)]).returncode == 0
-        assert run([PY, str(REPO / "mcp/bin/mcp_setup.py"), "research-app", "--apply",
-                    "--servers", str(servers), "--repos", str(repos)]).returncode == 0
+        for name in ("research-app", "sealed-eval"):
+            assert run([PY, str(REPO / "mcp/bin/mcp_setup.py"), name, "--apply",
+                        "--servers", str(servers), "--repos", str(repos)]).returncode == 0
         # Bad sealed repo -> FAIL
         (root / "sealed-eval/.codex/config.toml").write_text('web_search = "live"\n')
         rc_bad = run([PY, str(REPO / "mcp/bin/check_mcp.py"), "--home", str(home), "--root", str(root),

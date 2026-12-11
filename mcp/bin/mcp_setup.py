@@ -9,8 +9,10 @@ import datetime
 import difflib
 import json
 import os
+import re
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -31,8 +33,8 @@ def write(path, new, apply):
     keep = path.stat().st_mode & 0o777 if path.exists() else 0o644
     if path.exists():
         bak = path.with_name(path.name + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-        bak.write_text(old)
-        os.chmod(bak, keep)
+        with os.fdopen(os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(old)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     with os.fdopen(fd, "w") as f:
         f.write(new)
@@ -52,6 +54,20 @@ def write_json(path, d, apply):
     return write(path, dump(d), apply)
 
 
+def seal_codex(path, apply):
+    """Codex searches the web by default (cached results), so a sealed repo must switch it off explicitly."""
+    old = path.read_text() if path.exists() else ""
+    if old and tomllib.loads(old).get("web_search") == "disabled":
+        return False
+    lines = old.splitlines()
+    first = next((i for i, l in enumerate(lines) if l.strip().startswith("[")), len(lines))
+    top = [l for l in lines[:first] if not re.match(r"\s*[\"']?web_search[\"']?\s*=", l)]
+    new = "\n".join(['web_search = "disabled"', *top, *lines[first:]]) + "\n"
+    if tomllib.loads(new).get("web_search") != "disabled":
+        raise ValueError(f"could not set web_search in {path}")
+    return write(path, new, apply)
+
+
 def place_tiers(perms, want, governed):
     tier_of = {r: tier for tier, rules in want.items() for r in rules}
     for tier in ("allow", "ask", "deny"):
@@ -66,7 +82,7 @@ def user_tools(reg, home, apply):
     path = home / ".claude" / "settings.json"
     s = M.load_json(path)
     want, prefixes = reg.tool_rules()
-    want["deny"] = want["deny"] + [M.BRIDGE_CLAUDE_DENY]
+    want["deny"] = want["deny"] + reg.claude_denies()
     place_tiers(s.setdefault("permissions", {}), want, lambda r: M.governed(r, prefixes))
     changed = write_json(path, s, apply)
     agy = home / ".gemini" / "antigravity-cli" / "settings.json"
@@ -89,7 +105,7 @@ def main():
     ap.add_argument("--user", action="store_true")
     ap.add_argument("--home")
     ap.add_argument("--apply", action="store_true")
-    ap.add_argument("--settings-file")
+    ap.add_argument("--settings-file", choices=("settings.json", "settings.local.json"))
     ap.add_argument("--root")
     ap.add_argument("--repos")
     ap.add_argument("--servers")
@@ -142,11 +158,15 @@ def main():
     if row["literature"] == "sealed":
         rules = reg.literature_rules()
         target = cl / (a.settings_file or "settings.json")
-        if target.exists():
-            s = M.load_json(target)
-            deny = s.setdefault("permissions", {}).setdefault("deny", [])
-            deny += [r for r in rules if r not in deny]
-            changed |= write_json(target, s, a.apply)
+        s = M.load_json(target)
+        deny = s.setdefault("permissions", {}).setdefault("deny", [])
+        deny += [r for r in rules if r not in deny]
+        changed |= write_json(target, s, a.apply)
+        changed |= seal_codex(d / ".codex" / "config.toml", a.apply)
+        for f in (mcp_p, agf):
+            extra = sorted(M.load_json(f).get("mcpServers", {}))
+            if extra:
+                print(f"WARN {f} defines MCP servers {extra} in a sealed repo: remove them (check_mcp.py fails until then)")
     if not changed:
         print(f"{row['path']}: already in step with repos.yaml")
     elif not a.apply:
