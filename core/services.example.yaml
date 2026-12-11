@@ -20,9 +20,20 @@ protected_paths:
   - ~/.codex/auth.json
   - ~/.gemini/antigravity-cli/antigravity-oauth-token
   - ~/.config/antigravity/
+  # Common developer logins: keep the lines even if the path does not exist yet.
+  - ~/.netrc
+  - ~/.git-credentials
+  - ~/.config/gh/
+  - ~/.config/gcloud/
+  - ~/.aws/
+  - ~/.azure/
+  - ~/.kube/
+  - ~/.docker/config.json
+  - ~/.npmrc
+  - ~/.pypirc
 
 # Extra globs scanned by directory listing only (never opened) to catch unregistered keys automatically.
 discover:
   - ~/.config/*/credentials*
-  - ~/.netrc
+  - ~/.config/*/*token*
   - ~/.cache/huggingface/token

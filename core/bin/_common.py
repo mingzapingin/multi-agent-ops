@@ -51,9 +51,12 @@ prefix_rule(
 )
 """
 
-# Commands that print or copy file contents: never auto-allowed in Antigravity.
-READERS = {"cat", "head", "tail", "less", "more", "grep", "egrep", "rg", "strings", "xxd", "od", "base64",
-           "cp", "rsync", "scp", "sed", "awk", "python", "python3", "*"}
+# The only commands Antigravity may auto-allow: none of them prints file contents, runs other code or writes files.
+# Everything else prompts. Extend per machine with `agy_safe_commands` in config.yaml (e.g. ["qstat", "git branch"]).
+AGY_SAFE = {"pwd", "ls", "date", "whoami", "hostname", "id", "uname", "which", "du", "df", "wc", "stat", "mkdir",
+            "git status", "git rev-parse"}
+# Part of the toolkit that agents must not change when config.yaml sets `protect_toolkit: true`.
+TOOLKIT_PARTS = ("core", "guards", "mcp", "worktrees", "hpc-sge", "bus/bin", "config.yaml")
 
 PROFILE = "lab"
 
@@ -68,6 +71,17 @@ def load_ops_config(config_file=None):
 def python_bin(config_file=None):
     cfg = load_ops_config(config_file)
     return str(cfg.get("python_bin") or "python3")
+
+
+def agy_safe_commands(config_file=None):
+    extra = load_ops_config(config_file).get("agy_safe_commands") or []
+    return AGY_SAFE | {" ".join(str(x).split()) for x in extra}
+
+
+def toolkit_paths(config_file=None):
+    if load_ops_config(config_file).get("protect_toolkit") is not True:
+        return []
+    return [REPO_ROOT / p for p in TOOLKIT_PARTS]
 
 
 def hook_cmd(script_path, extra_args="", config_file=None):
@@ -110,9 +124,9 @@ class Plan:
         data = yaml.safe_load(self.services_file.read_text()) or {}
         raw_home = home or data.get("home") or "~"
         self.home = Path(os.path.expanduser(str(raw_home))).resolve()
-        self.services = data.get("services", [])
-        self.protected = data.get("protected_paths", [])
-        self.discover = data.get("discover", [])
+        self.services = data.get("services") or []
+        self.protected = data.get("protected_paths") or []
+        self.discover = data.get("discover") or []
 
     def expand(self, p):
         return self.home / p[2:] if p.startswith("~/") else Path(p)
@@ -200,13 +214,25 @@ def agy_rules_md(home):
 
 
 # ---- Claude rule syntax ----
+def claude_path(p):
+    """Claude anchors `/path` at the settings file's folder; a real absolute path needs `//path`."""
+    return "/" + p if p.startswith("/") else p
+
+
+def claude_obsolete_rules(t):
+    """Single-slash rules written by earlier versions: they protected nothing."""
+    tl = t["tilde"]
+    return [f"{tool}({tl}{tail})" for tool in ("Read", "Edit") for tail in ("", "/**")] if tl.startswith("/") else []
+
+
 def claude_rules(t):
     tl = t["tilde"]
     rel = tl[2:] if tl.startswith("~/") else tl
+    cp = claude_path(tl)
     if t["is_dir"]:
-        rules = [f"Read({tl}/**)", f"Edit({tl}/**)"]
+        rules = [f"Read({cp}/**)", f"Edit({cp}/**)"]
     else:
-        rules = [f"Read({tl})", f"Edit({tl})"]
+        rules = [f"Read({cp})", f"Edit({cp})"]
     rules.append(f"Bash(*{rel}*)" if "/" in rel else f"Bash(*/{rel}*)")
     return rules
 
@@ -236,14 +262,45 @@ def claude_read_covers(deny_rules, home, path, is_dir):
         pat = m.group(1)
         if pat.startswith("~/"):
             pat = str(Path(home) / pat[2:])
+        elif pat.startswith("//"):
+            pat = pat[1:]
+        else:
+            continue   # relative to the settings source, not to the filesystem
         if _glob_to_re(pat).match(probe):
             return True
     return False
 
 
-def agy_reader(rule):
-    m = re.fullmatch(r"command\((?:regex:)?(\S+)[^)]*\)", rule.strip())
-    return bool(m) and m.group(1) in READERS
+def agy_unsafe_allow(rule, safe=frozenset(AGY_SAFE)):
+    """True unless an allow rule is a non-command rule or names a plain command from the safe list."""
+    rule = str(rule).strip()
+    if rule == "*":
+        return True
+    if not rule.startswith("command"):
+        return False
+    m = re.fullmatch(r"command\(([A-Za-z0-9 ._/=-]+)\)", rule)
+    words = m.group(1).split() if m else []
+    return not any(" ".join(words[:n]) in safe for n in range(1, len(words) + 1))
+
+
+def balanced(text, begin, end, exact=True):
+    """Managed-block markers must come in order and in pairs, or stripping the block would eat user settings."""
+    open_, hit = False, (lambda l, m: l.strip() == m) if exact else (lambda l, m: l.startswith(m))
+    for l in text.splitlines():
+        if hit(l, begin):
+            if open_:
+                return False
+            open_ = True
+        elif hit(l, end):
+            if not open_:
+                return False
+            open_ = False
+    return not open_
+
+
+def toml_str(s):
+    """A TOML basic string; JSON escaping is valid TOML once DEL is escaped."""
+    return json.dumps(str(s), ensure_ascii=False).replace("\x7f", "\\u007F")
 
 
 def load_json(p):

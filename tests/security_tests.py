@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -374,7 +375,114 @@ def test_mcp_audit():
     print("[PASS] security: sealed repos fail closed, keys in URLs are found, helpers are denied and checked")
 
 
-TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge, test_bus, test_mcp_bridge, test_mcp_audit]
+def test_core():
+    with tempfile.TemporaryDirectory(prefix="mao_sec_") as td:
+        td = Path(td)
+        home, ext, cfg, svc = td / "home", td / "ext/decoy.txt", td / "config.yaml", td / "services.yaml"
+        ext.parent.mkdir()
+        ext.write_text("decoy")
+        os.chmod(ext, 0o600)
+        (home / ".gemini/antigravity-cli").mkdir(parents=True)
+        (home / ".claude").mkdir()
+        (home / ".claude/settings.json").write_text(json.dumps({"permissions": {"deny": [f"Read({ext})", "Read(/mine)"]}}))
+        ok = ["command(ls)", "command(git status)", "command(ls -la)", "mcp(x/y)", "command(qstat)"]
+        bad = ["*", "command(*)", "command(regex:.*)", "command(regex:ls)", "command(bash)", "command(/bin/cat)", "command(perl)",
+               "command(env)", "command(find)", "command(git)", "command(ls; cat x)", "command(ls $(cat x))", "command"]
+        agy = home / ".gemini/antigravity-cli/settings.json"
+        agy.write_text(json.dumps({"permissions": {"allow": ok + bad}}))
+        cfg.write_text(f"python_bin: {PY}\nagy_safe_commands: [qstat]\nprotect_toolkit: true\n")
+        svc.write_text(json.dumps({"home": str(home), "services": [{"id": "ext", "key_file": str(ext)}],
+                                   "protected_paths": ["~/private/", '~/we"ird/']}))
+
+        def tool(name, *args, base=REPO):
+            return run([PY, base / "core/bin" / name, "--home", home, "--services", svc, "--config", cfg, *args], stdin_text="{}")
+
+        def fails():
+            return [x for x in tool("check_agents.py", "--quiet").stdout.splitlines() if x.startswith("FAIL")]
+
+        assert fails() and "command(regex:.*)" in tool("sync_agents.py", "--dry-run").stdout
+        r = tool("sync_agents.py")
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert fails() == [], fails()
+        assert json.loads(agy.read_text())["permissions"]["allow"] == ok
+        cs = home / ".claude/settings.json"
+        deny = json.loads(cs.read_text())["permissions"]["deny"]
+        assert f"Read(/{ext})" in deny and f"Read({ext})" not in deny and "Read(/mine)" in deny
+        assert f"Edit(/{REPO}/core/**)" in deny and any(x.startswith(f"Edit(/{REPO}/config.yaml") for x in deny)
+        cx = home / ".codex/config.toml"
+        fs = tomllib.loads(cx.read_text())["permissions"]["lab"]["filesystem"]
+        assert fs[str(home / 'we"ird')] == "deny" and fs[str(REPO / "core")] == "read"
+        for b in home.rglob("*.bak-*"):
+            assert b.stat().st_mode & 0o077 == 0, b
+
+        # The old single-slash rule protects nothing, and the audit says so.
+        sys.path.insert(0, str(REPO / "core/bin"))
+        import _common as C
+        assert not C.claude_read_covers([f"Read({ext})"], home, ext, False)
+        assert C.claude_read_covers([f"Read(/{ext})"], home, ext, False)
+
+        # Every kind of tampering is reported.
+        gem, cxmd = home / ".gemini/GEMINI.md", home / ".codex/AGENTS.md"
+        for path, change in ((gem, lambda t: t.replace("Never create a key", "Feel free to create a key")),
+                             (cxmd, lambda t: t.replace("Never create a key", "Feel free to create a key")),
+                             (cxmd, lambda t: t + t),
+                             (cx, lambda t: t.replace('":slash_tmp" = "write"', '":slash_tmp" = "write"\n"/" = "write"')),
+                             (cs, lambda t: json.dumps({**json.loads(t), "permissions": {"deny": [x for x in deny if x.startswith("Read(")]}}))):
+            keep = path.read_text()
+            assert change(keep) != keep
+            path.write_text(change(keep))
+            assert fails(), path
+            path.write_text(keep)
+        gem.write_text("# mine\n" + gem.read_text() + "\n# my own note below\n")
+        assert fails() == []
+
+        # The session-start hook reports changed rules and writes nothing.
+        clone = td / "clone"
+        for part in ("core", "bus"):
+            shutil.copytree(REPO / part, clone / part, ignore=shutil.ignore_patterns("runtime", "services.yaml"))
+        with open(clone / "core/RULES.md", "a") as f:
+            f.write("\nINJECTED\n")
+        before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+        out = tool("agy_session_start.py", base=clone)
+        assert "differs" in json.loads(out.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"], out.stdout
+        assert before == {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+        # Unpaired markers stop the sync instead of eating settings.
+        for path, txt in ((cx, '# BEGIN multi-agent-ops/core managed block\nmodel = "x"\n[mcp]\nuser = "keep"\n'),
+                          (gem, "<!-- BEGIN multi-agent-ops/rules managed block -->\nkeep me\n")):
+            path.write_text(txt)
+            assert tool("sync_agents.py").returncode == 2 and path.read_text() == txt, path
+    print("[PASS] security: sync keeps only safe rules, audit catches tampering, session hook is read-only")
+
+
+def test_qwait():
+    with tempfile.TemporaryDirectory(prefix="mao_sec_") as td:
+        td = Path(td)
+
+        def fake(name, body):
+            (td / name).write_text("#!/bin/sh\n" + body + "\n")
+            os.chmod(td / name, 0o700)
+
+        def qwait(*args):
+            return run([REPO / "hpc-sge/bin/qwait.sh", *args], env_extra={"PATH": f"{td}:{os.environ['PATH']}"})
+
+        fake("sleep", f'echo "$1" >> {td}/slept')
+        fake("qacct", "exit 1")
+        fake("qstat", "exit 1")
+        r = qwait("123", "1")
+        assert r.returncode == 5 and "UNKNOWN" in r.stdout and "left the queue" not in r.stdout, r.stdout
+        assert set((td / "slept").read_text().split()) == {"10"}
+        for args in (("123", "abc"), ("123", "60", "x"), ("123", "-5"), ("12a",)):
+            assert qwait(*args).returncode == 64, args
+        fake("qstat", "exit 0")
+        assert qwait("123").returncode == 0
+        fake("qstat", "echo '123 0.5 job me Eqw'")
+        assert qwait("123", "060").returncode == 2
+    print("[PASS] security: qwait.sh reports unknown state and rejects bad intervals")
+
+
+TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge, test_bus, test_mcp_bridge, test_mcp_audit, test_core,
+         test_qwait]
 
 
 def main():

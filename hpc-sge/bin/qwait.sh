@@ -1,12 +1,27 @@
 #!/bin/bash
 # Smart SGE job waiter: stops immediately on Eqw, validates plain qw at 5 min with `qalter -w v`, diagnoses qw at max_qw.
 # Usage: qwait.sh JOBID [poll_seconds=60] [max_qw_minutes=20]
-# Exit: 0 left queue, 2 error state (E/Eqw), 3 unrunnable request, 4 still qw at max_qw, 64 usage error.
+# Exit: 0 left queue, 2 error state (E/Eqw), 3 unrunnable request, 4 still qw at max_qw, 5 qstat keeps failing (job
+# state unknown), 64 usage error. The poll interval is at least 10 s.
 id=${1:-}; poll=${2:-60}; maxqw=${3:-20}
 case "$id" in ''|*[!0-9]*) echo "usage: qwait.sh JOBID [poll_seconds] [max_qw_minutes]"; exit 64 ;; esac
-t0=$(date +%s); validated=0; held_said=0
+for n in "$poll" "$maxqw"; do
+  case "$n" in ''|*[!0-9]*|??????*) echo "poll_seconds and max_qw_minutes must be whole numbers"; exit 64 ;; esac
+done
+poll=$((10#$poll)); maxqw=$((10#$maxqw)); [ "$poll" -ge 10 ] || poll=10
+t0=$(date +%s); validated=0; held_said=0; qfail=0
 while :; do
-  st=$(qstat -u "$USER" 2>/dev/null | awk -v id="$id" '$1==id {print $5}' | sort -u | tr '\n' ' ')
+  # A failed qstat says nothing about the job: never read it as "left the queue".
+  if ! qout=$(qstat -u "${USER:-$(id -un)}" 2>/dev/null); then
+    qfail=$((qfail + 1))
+    if [ "$qfail" -ge 5 ]; then
+      echo "$(date '+%F %T') qstat failed $qfail times in a row; state of job $id is UNKNOWN"
+      exit 5
+    fi
+    sleep "$poll"; continue
+  fi
+  qfail=0
+  st=$(printf '%s\n' "$qout" | awk -v id="$id" '$1==id {print $5}' | sort -u | tr '\n' ' ')
   now=$(date '+%F %T'); mins=$(( ($(date +%s) - t0) / 60 ))
   if [ -z "$st" ]; then
     echo "$now job $id left the queue after ${mins} min. Exit status:"

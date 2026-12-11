@@ -41,7 +41,7 @@ Your agent will ask a few setup questions, create your gitignored local configs 
 |---|---|---|---|
 | **Global rules** | `~/.claude/CLAUDE.md` (`@` import) | `~/.gemini/GEMINI.md` (managed blocks, < 24 KB) | `~/.codex/AGENTS.md` (managed blocks) |
 | **Repo rules** | `<repo>/CLAUDE.md` | Thin `<repo>/AGENTS.md` pointer | Thin `<repo>/AGENTS.md` pointer |
-| **Secret/key denies** | `~/.claude/settings.json` `Read`/`Edit`/`Bash` | `allowNonWorkspaceAccess=false`, `read_file` denies, file printers removed from allow | `approvals_reviewer="user"`, `lab` sandbox profile, token env vars dropped |
+| **Secret/key denies** | `~/.claude/settings.json` `Read`/`Edit`/`Bash` | `allowNonWorkspaceAccess=false`, `read_file` denies, only safe-listed commands stay in allow | `approvals_reviewer="user"`, `lab` sandbox profile, token env vars dropped |
 | **Git-safety denies** | `.claude/settings.json` + `git_guard.sh` | `.agents/hooks.json` (`deny` / `ask`) + `git_guard.sh` | `~/.codex/rules/multi_agent_git_safety.rules` + `git_guard.sh` |
 | **Cross-CLI bus** | `SessionStart` + `UserPromptSubmit` hooks (`0` tokens idle) | `SessionStart` + `PreInvocation` (`invocationNum==0`, `0` tokens idle) | `bus.py check` at start/step boundaries |
 | **Startup audit** | `SessionStart` hook | `~/.gemini/config/hooks.json` (`agy_session_start.py`) | Manual (`check_agents.py`) |
