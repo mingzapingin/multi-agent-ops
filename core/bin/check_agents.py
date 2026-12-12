@@ -7,12 +7,15 @@ Key files are only stat()ed (exists, mode); contents are never opened.
 Exit 0 all OK, 1 warnings only, 2 at least one FAIL.
 """
 import argparse
+import json
 import sys
+import tomllib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C  # noqa: E402
+import sync_agents as S  # noqa: E402  (its sync_* functions only compute the wanted content; nothing is written here)
 
 RES = []
 
@@ -49,6 +52,10 @@ def check_claude(plan, targets):
     for t in targets:
         ok = C.claude_read_covers(deny, plan.home, t["abs"], t["is_dir"])
         rep("OK" if ok else "FAIL", "claude", f"Read denied: {t['tilde']}" + ("" if ok else " - run sync_agents.py"))
+    want = json.loads(S.sync_claude(plan, targets)[1])["permissions"]["deny"]
+    miss = [r for r in want if r not in deny]
+    rep("FAIL" if miss else "OK", "claude", "full deny list present (Read, Edit, Bash)"
+        + (f"; missing {miss} - run sync_agents.py" if miss else ""))
     ch = s.get("hooks", {})
 
     def _has(ev, cmd):
@@ -86,6 +93,11 @@ def check_codex(plan, targets):
     for t in targets:
         ok = C.covered(t["abs"], denied)
         rep("OK" if ok else "FAIL", "codex", f"sandbox denies: {t['tilde']}" + ("" if ok else " - run sync_agents.py"))
+    try:
+        same = tomllib.loads(S.sync_codex(plan, targets)[1]) == c
+        rep("OK" if same else "FAIL", "codex", "managed settings unchanged" + ("" if same else " - review, then run sync_agents.py"))
+    except Exception as e:
+        rep("FAIL", "codex", f"managed block cannot be rebuilt: {type(e).__name__}: {e}")
     rp = C.codex_git_rules(plan.home)
     ok_r = rp.exists() and rp.read_text() == C.CODEX_GIT_SAFETY_CONTENT
     rep("OK" if ok_r else "WARN", "codex", f"git-safety rules in {plan.tilde(rp)}"
@@ -101,9 +113,10 @@ def check_agy(plan, targets):
     nw = s.get("allowNonWorkspaceAccess", False)
     rep("OK" if nw is False else "FAIL", "agy", f"allowNonWorkspaceAccess = {nw} (want false)")
     perm = s.get("permissions", {})
-    readers = [a for a in perm.get("allow", []) if C.agy_reader(a)]
-    rep("OK" if not readers else "FAIL", "agy",
-        "no file-printing command auto-allowed" if not readers else f"auto-allowed file printers: {readers}")
+    safe = C.agy_safe_commands(plan.config_file)
+    unsafe = [a for a in perm.get("allow", []) if C.agy_unsafe_allow(a, safe)]
+    rep("OK" if not unsafe else "FAIL", "agy",
+        "only safe-listed commands auto-allowed" if not unsafe else f"auto-allowed but not on the safe list: {unsafe}")
     denied = [Path(r[len("read_file("):-1]) for r in perm.get("deny", []) if r.startswith("read_file(")]
     for t in targets:
         ok = C.covered(t["abs"], denied)
@@ -131,14 +144,17 @@ def check_agy(plan, targets):
 
 
 def check_rules(plan):
+    api, ops = S.md_blocks(C.AGENT_RULES.read_text(), C.OPS_RULES.read_text())
     for name, p in (("codex", C.codex_agents_md(plan.home)), ("agy", C.agy_rules_md(plan.home))):
         text = p.read_text() if p.exists() else ""
-        ok_api = C.MD_BEGIN in text
-        rep("OK" if ok_api else "WARN", "rules", f"{name}: {plan.tilde(p)} carries AGENT-RULES"
-            + ("" if ok_api else " - run sync_agents.py"))
-        ok_ops = C.RULES_MD_BEGIN in text
-        rep("OK" if ok_ops else "WARN", "rules", f"{name}: {plan.tilde(p)} carries RULES.md"
-            + ("" if ok_ops else " - run sync_agents.py"))
+        for label, begin, block in (("AGENT-RULES", C.MD_BEGIN, api), ("RULES.md", C.RULES_MD_BEGIN, ops)):
+            if begin not in text:
+                rep("WARN", "rules", f"{name}: {plan.tilde(p)} carries no {label} - run sync_agents.py")
+            elif text.count(begin) != 1 or block not in text:
+                rep("FAIL", "rules", f"{name}: {plan.tilde(p)} differs from this repo's {label}: "
+                    "review `git log -p core/` and the file, then run sync_agents.py")
+            else:
+                rep("OK", "rules", f"{name}: {plan.tilde(p)} carries {label} unchanged")
         if name == "agy" and p.exists():
             sz = len(text.encode("utf-8"))
             rep("OK" if sz < 24000 else "WARN", "rules", f"agy: {plan.tilde(p)} size {sz} bytes (< 24000 cap)")

@@ -4,7 +4,7 @@
 # Root directory containing your project repositories (used by bus.py for address derivation and mcp/ for repo lookup).
 workspace_root: ~/projects
 
-# Directories that map to the special `supervisor` bus address (in addition to `BUS_ADDR=supervisor` env override).
+# Directories that map to the special `supervisor` bus address (start supervisor sessions in one of them; nothing else grants supervisor rights).
 # Paths may be absolute or relative to workspace_root.
 supervisor_dirs:
   - ~/projects
@@ -12,6 +12,14 @@ supervisor_dirs:
 
 # Python executable used in generated hooks and MCP bridges (must be Python >= 3.11 for sync_agents / mcp_setup).
 python_bin: python3
+
+# Commands Antigravity may keep auto-allowing besides the built-in safe list (pwd, ls, date, git status, ...).
+# sync_agents.py removes every other auto-allow rule. Never list anything that prints files or runs other code.
+agy_safe_commands: []
+
+# true = agents are denied editing this toolkit (core, guards, mcp, worktrees, hpc-sge, bus/bin, config.yaml), whose
+# scripts run in every session's hooks. Recommended for a deployed copy; leave false in the copy you develop in.
+protect_toolkit: false
 
 # Optional packs enabled on this machine (informational for your agent onboarding & audits).
 packs:

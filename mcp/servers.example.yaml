@@ -9,6 +9,8 @@ servers:
     transport: http
     url: https://mcp.example.org/mcp
     helper: /ABS/PATH/TO/headers_helper.sh     # prints {"X-API-Key": "..."} from ~/.config/<service>/credentials.env
+    # helper_sha256: <64 hex digits>           # pin the reviewed helper; check_mcp.py prints the value to copy
+    # bridge_methods: [resources/list, resources/read]   # extra MCP methods the bridge may forward (default: tools only)
     tool_prefix: mcp__lit_mcp
     antigravity:
       workspace_file: .agents/mcp_config.json
@@ -20,6 +22,8 @@ servers:
       ask: [history, export]
       deny: [upload, delete, share, write]
 
-  # Built-in web tools listed here so sealing a repo denies them in Claude settings too.
+  # Built-in web tools listed here so sealing a repo denies them in Claude settings too. Add one row per claude.ai
+  # connector or plugin that reads literature or the web (e.g. tool_prefix: mcp__claude_ai_PubMed): the audit can only
+  # check servers it knows about.
   - {id: WebSearch, scope: builtin, kind: literature, agents: [claude], tool_prefix: WebSearch}
   - {id: WebFetch,  scope: builtin, kind: literature, agents: [claude], tool_prefix: WebFetch}

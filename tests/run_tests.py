@@ -3,6 +3,7 @@
 
 Runs entirely in temporary directories; never reads or modifies real $HOME or real keys.
 """
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 REPO = Path(__file__).resolve().parent.parent
 PY = sys.executable
@@ -135,15 +138,20 @@ def test_bus():
         (root / "app/.worktrees/task2").mkdir(parents=True)
         (root / "ops").mkdir(parents=True)
         cfg.write_text(f"workspace_root: {root}\nsupervisor_dirs:\n  - {root}\n  - {root}/ops\n")
-        base = [PY, str(REPO / "bus/bin/bus.py"), "--bus-dir", str(bus_dir), "--config", str(cfg)]
+        # The sender is derived from where the calling agent was started, so the tests set that directly.
+        driver = ("import json,os,sys; from pathlib import Path; sys.path.insert(0, {!r}); import bus; "
+                  "bus.DEFAULT_CONFIG = Path({!r}); bus.agent_ancestors = lambda: [os.getcwd()]; sys.exit(bus.main())"
+                  ).format(str(REPO / "bus/bin"), str(cfg))
+        base = [PY, "-c", driver, "--bus-dir", str(bus_dir), "--config", str(cfg)]
+        sup, task1 = str(root / "ops"), str(root / "app/.worktrees/task1")
 
         assert "address: supervisor" in run([*base, "whoami", "--cwd", str(root / "ops")]).stdout
         assert "address: app/task1" in run([*base, "whoami", "--cwd", str(root / "app/.worktrees/task1/src")]).stdout
         assert "address: app" in run([*base, "whoami", "--cwd", str(root / "app")]).stdout
 
         # Supervisor-only gates
-        assert run([*base, "post", "--from", "app/task1", "--to", "all", "--subject", "no"]).returncode == 2
-        assert run([*base, "board", "--from", "app/task1"]).returncode == 2
+        assert run([*base, "post", "--to", "all", "--subject", "no"], cwd=task1).returncode == 2
+        assert run([*base, "board"], cwd=task1).returncode == 2
 
         # Idle hook = 0 tokens
         pay1 = json.dumps({"cwd": str(root / "app/.worktrees/task1"), "conversationId": "c1", "invocationNum": 0})
@@ -151,7 +159,7 @@ def test_bus():
         assert json.loads(r.stdout) == {}
 
         # Post + header-only ping + debounce + read --ack
-        rp = run([*base, "post", "--from", "supervisor", "--to", "app/task1", "--subject", "Go ahead", "--body", "HIDDEN_BODY"])
+        rp = run([*base, "post", "--to", "app/task1", "--subject", "Go ahead", "--body", "HIDDEN_BODY"], cwd=sup)
         assert rp.returncode == 0
         mid = rp.stdout.split()[1]
         r_inv1 = run([*base, "hook", "--agent", "agy", "--event", "PreInvocation", "--state-dir", str(state_dir)],
@@ -195,7 +203,12 @@ def test_mcp_optional_pack():
         (home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"permissions": {}}))
 
         servers = Path(td) / "servers.yaml"
-        servers.write_text((REPO / "mcp/servers.example.yaml").read_text())
+        helper = Path(td) / "headers_helper.sh"
+        helper.write_text("#!/bin/sh\necho '{}'\n")
+        os.chmod(helper, 0o700)
+        servers.write_text((REPO / "mcp/servers.example.yaml").read_text()
+                           .replace("/ABS/PATH/TO/headers_helper.sh", str(helper))
+                           .replace("    # helper_sha256: <64 hex digits>", "    helper_sha256: " + hashlib.sha256(helper.read_bytes()).hexdigest() + "  #"))
         repos = Path(td) / "repos.yaml"
         repos.write_text(f"""root: {root}
 primary_server: lit_mcp
@@ -205,8 +218,9 @@ repos:
 """)
         assert run([PY, str(REPO / "mcp/bin/mcp_setup.py"), "--user", "--apply", "--home", str(home),
                     "--servers", str(servers), "--repos", str(repos)]).returncode == 0
-        assert run([PY, str(REPO / "mcp/bin/mcp_setup.py"), "research-app", "--apply",
-                    "--servers", str(servers), "--repos", str(repos)]).returncode == 0
+        for name in ("research-app", "sealed-eval"):
+            assert run([PY, str(REPO / "mcp/bin/mcp_setup.py"), name, "--apply",
+                        "--servers", str(servers), "--repos", str(repos)]).returncode == 0
         # Bad sealed repo -> FAIL
         (root / "sealed-eval/.codex/config.toml").write_text('web_search = "live"\n')
         rc_bad = run([PY, str(REPO / "mcp/bin/check_mcp.py"), "--home", str(home), "--root", str(root),
@@ -263,4 +277,7 @@ if __name__ == "__main__":
     test_mcp_optional_pack()
     test_hpc_and_worktrees_scripts()
     test_no_secrets_or_hardcoded_home()
+    sys.path.insert(0, str(REPO / "tests"))
+    import security_tests
+    security_tests.main()
     print("ALL TESTS PASSED")

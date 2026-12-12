@@ -6,12 +6,15 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 from pathlib import Path
 
 import yaml
 
 MCP_DIR = Path(__file__).resolve().parent.parent
 TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{32,}")
+KEY_NAME_RE = re.compile(r"(api[_-]?key|access[_-]?key|token|secret|passw(or)?d|auth|signature|credential)", re.I)
+INLINE_KEY_RE = re.compile(r"(api[_-]?key|token|secret|passw(or)?d)\s*[=:]\s*\S+|\bBearer\s+\S+", re.I)
 BRIDGE_NAME = "stdio_http_bridge"
 BRIDGE_CLAUDE_DENY = f"Bash(*{BRIDGE_NAME}*)"
 BRIDGE_AGY_DENIES = [
@@ -61,6 +64,30 @@ class Registry:
     def helper_for(self, row):
         return row.get("helper") or self.primary["helper"]
 
+    def helpers(self):
+        """{resolved helper path: pinned sha256 or None} for the primary server and every per-repo helper."""
+        out = {resolve(self.primary["helper"]): self.primary.get("helper_sha256")} if self.primary.get("helper") else {}
+        for r in self.repos:
+            if r.get("helper"):
+                h = resolve(r["helper"])
+                out[h] = r["helper_sha256"] if "helper_sha256" in r else out.get(h)
+        return out
+
+    def all_helpers(self):
+        out = {resolve(s["helper"]): s.get("helper_sha256") for s in self.servers.values() if s.get("helper")}
+        out.update(self.helpers())
+        return out
+
+    def helper_names(self):
+        """File names to deny: as written in the registry and after following symlinks."""
+        raw = [s["helper"] for s in self.servers.values() if s.get("helper")] + [r["helper"] for r in self.repos if r.get("helper")]
+        return sorted({n for h in raw for n in (Path(h).name, resolve(h).name)})
+
+    def claude_denies(self):
+        """The bridge and the helpers print or send keys: agents never run or edit them by hand."""
+        return [BRIDGE_CLAUDE_DENY] + [f"Bash(*{n}*)" for n in self.helper_names()] \
+            + [f"Edit(/{h})" for h in sorted(self.all_helpers())]
+
     def literature_rules(self):
         return [s["tool_prefix"] for s in self.servers.values() if s.get("kind") == "literature"]
 
@@ -86,6 +113,8 @@ class Registry:
         fmt = srv["antigravity"]["rule"]
         out = {t: [fmt.format(tool=x) for x in srv["tools"].get(t, [])] for t in ("allow", "ask", "deny")}
         out["deny"] += BRIDGE_AGY_DENIES
+        for n in map(re.escape, self.helper_names()):
+            out["deny"] += [f"command(regex:.*{n}.*)", f"command(regex:.* .*{n}.*)", f"command(regex:.* .* .*{n}.*)"]
         return out
 
     def claude_entry(self, row):
@@ -112,6 +141,42 @@ def load_json(p):
     return json.loads(p.read_text())
 
 
+def resolve(p):
+    return Path(os.path.expanduser(str(p))).resolve()
+
+
+def helper_problem(path, pinned):
+    """Why this headers helper must not be trusted, or None."""
+    path = Path(path)
+    if not path.is_file():
+        return "not found"
+    st = path.stat()
+    if st.st_uid not in (os.geteuid(), 0):
+        return "belongs to another user"
+    if st.st_mode & 0o022:
+        return "writable by group or others"
+    if pinned is not None and sha256(path) != str(pinned).lower():
+        return "content differs from helper_sha256"
+    return None
+
+
+def url_problem(url):
+    """Why this URL looks like it carries a key, or None. Never returns the value itself."""
+    try:
+        u = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "cannot be parsed"
+    if "@" in u.netloc:
+        return "carries a user name or password"
+    for k, v in urllib.parse.parse_qsl(u.query) + urllib.parse.parse_qsl(u.fragment):
+        if v and (KEY_NAME_RE.search(k) or TOKEN_RE.search(v)):
+            return f"carries a key-like parameter '{k}'"
+    for seg in u.path.split("/"):
+        if TOKEN_RE.search(seg) and re.search(r"[0-9]", seg) and re.search(r"[A-Za-z]", seg):
+            return "has a key-like path segment"
+    return None
+
+
 def strings(o):
     if isinstance(o, dict):
         for k, v in o.items():
@@ -129,7 +194,19 @@ def suspicious(mcp):
         if "env" in cfg:
             out.append(f"{name}: 'env' block (keys must not sit in the file)")
         for k, v in strings(cfg):
-            if not isinstance(v, str) or k.endswith(("url", "headersHelper", "command")) or v.startswith("/"):
+            if not isinstance(v, str):
+                continue
+            if re.match(r"^[a-z][a-z0-9+.-]*://", v, re.I):
+                why = url_problem(v)
+                if why:
+                    out.append(f"{name}: '{k}' {why}")
+                continue
+            if INLINE_KEY_RE.search(v):
+                out.append(f"{name}: value of '{k}' looks like a key")
+                continue
+            if v.startswith(("/", "~/")) and os.path.exists(os.path.expanduser(v)):
+                continue
+            if k.endswith("headersHelper") or (v.startswith("/") and v.count("/") > 1 and " " not in v):
                 continue
             if TOKEN_RE.search(v):
                 out.append(f"{name}: value of '{k}' looks like a key")

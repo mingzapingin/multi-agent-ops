@@ -35,5 +35,5 @@ Propose rule changes by filing a note in `bus/proposals/`.
   key, token, or request headers.
 - **OPS-D3** The human user sets up, tests, and rotates keys. Never try to work around a permission deny.
 - **OPS-D4** Every AI agent on the account (Claude, Codex, Antigravity) is guarded from one key list (`core/services.yaml`).
-  `core/bin/sync_agents.py` syncs key denies, `RULES.md` + `AGENT-RULES.md`, bus hooks, Antigravity's `SessionStart`
+  The human runs `core/bin/sync_agents.py` after reviewing changes to this repo; hooks only audit. It syncs key denies, `RULES.md` + `AGENT-RULES.md`, bus hooks, Antigravity's `SessionStart`
   audit hook, and Codex git-safety rules; `core/bin/check_agents.py` must end `0 FAIL` after any key or agent update.

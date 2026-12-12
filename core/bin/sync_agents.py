@@ -36,9 +36,18 @@ def write(path, new, dry, quiet, changed):
     keep = C.mode(path) if path.exists() else 0o600
     if path.exists():
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        bak = path.with_name(path.name + f".bak-{stamp}")
-        bak.write_text(old)
-        os.chmod(bak, keep)
+        for n in range(100):
+            suf = f"{stamp}-{n}" if n else stamp
+            bak = path.with_name(path.name + f".bak-{suf}")
+            try:
+                fd_bak = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(f"could not create unique backup for {path}")
+        with os.fdopen(fd_bak, "w") as f:
+            f.write(old)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     with os.fdopen(fd, "w") as f:
         f.write(new)
@@ -63,9 +72,16 @@ def sync_claude(plan, targets):
     s = C.load_json(p)
     deny = s.setdefault("permissions", {}).setdefault("deny", [])
     for t in targets:
+        for r in C.claude_obsolete_rules(t):
+            while r in deny:
+                deny.remove(r)
         for r in C.claude_rules(t):
             if r not in deny:
                 deny.append(r)
+    for tp in C.toolkit_paths(plan.config_file):
+        r = f"Edit(/{tp}/**)" if tp.is_dir() else f"Edit(/{tp})"
+        if r not in deny:
+            deny.append(r)
     hooks = s.setdefault("hooks", {})
     for ev, cmd in (("SessionStart", C.claude_bus_start_cmd(plan.config_file)),
                     ("UserPromptSubmit", C.claude_bus_prompt_cmd(plan.config_file))):
@@ -86,9 +102,15 @@ def _set_top(top, key, value):
     top.insert(j, f"{key} = {value}")
 
 
+def _own_profile(section):
+    return section.startswith((f"[permissions.{C.PROFILE}]", f"[permissions.{C.PROFILE}."))
+
+
 def sync_codex(plan, targets):
     p = C.codex_config(plan.home)
     text = p.read_text() if p.exists() else ""
+    if not C.balanced(text, C.TOML_BEGIN, C.TOML_END, exact=False):
+        raise ValueError(f"unpaired multi-agent-ops markers in {p}; fix them by hand")
     lines, skip = [], False
     for l in text.splitlines():
         if l.startswith(C.TOML_BEGIN):
@@ -104,12 +126,11 @@ def sync_codex(plan, targets):
         s = l.strip()
         if s.startswith("["):
             section = s
-            if s.startswith(f"[permissions.{C.PROFILE}") or s == "[shell_environment_policy]":
+            if _own_profile(s) or s == "[shell_environment_policy]":
                 while kept and kept[-1].strip().startswith("#"):
                     kept.pop()
                 continue
-        owned = section is not None and (section.startswith(f"[permissions.{C.PROFILE}")
-                                          or section == "[shell_environment_policy]")
+        owned = section is not None and (_own_profile(section) or section == "[shell_environment_policy]")
         if owned:
             if section == "[shell_environment_policy]" and s and not s.startswith("#") \
                     and not s.startswith("ignore_default_excludes"):
@@ -125,7 +146,8 @@ def sync_codex(plan, targets):
              "[shell_environment_policy]", *sep_extra, "ignore_default_excludes = false", "",
              f"[permissions.{C.PROFILE}.filesystem]", '":root" = "read"', '":tmpdir" = "write"',
              '":slash_tmp" = "write"']
-    block += [f'"{t["abs"]}" = "deny"' for t in targets]
+    block += [f'{C.toml_str(t["abs"])} = "deny"' for t in targets]
+    block += [f'{C.toml_str(tp)} = "read"' for tp in C.toolkit_paths(plan.config_file)]
     block += ["", f'[permissions.{C.PROFILE}.filesystem.":workspace_roots"]', '"." = "write"', C.TOML_END]
     new = (body + "\n\n" if body else "") + "\n".join(block) + "\n"
     tomllib.loads(new)
@@ -138,9 +160,10 @@ def sync_agy(plan, targets):
     s["allowNonWorkspaceAccess"] = False
     perm = s.setdefault("permissions", {})
     allow = perm.get("allow", [])
-    removed = [a for a in allow if C.agy_reader(a)]
+    safe = C.agy_safe_commands(plan.config_file)
+    removed = [a for a in allow if C.agy_unsafe_allow(a, safe)]
     if allow:
-        perm["allow"] = [a for a in allow if not C.agy_reader(a)]
+        perm["allow"] = [a for a in allow if a not in removed]
     deny = perm.setdefault("deny", [])
     for t in targets:
         r = f"read_file({t['abs']})"
@@ -185,6 +208,8 @@ def sync_codex_rules(plan):
 
 
 def _strip_md_block(text, begin, end):
+    if not C.balanced(text, begin, end):
+        raise ValueError("unpaired multi-agent-ops markers; fix them by hand")
     out, skip = [], False
     for l in text.splitlines():
         if l.strip() == begin:
@@ -198,16 +223,18 @@ def _strip_md_block(text, begin, end):
     return "\n".join(out)
 
 
+def md_blocks(agent_rules_text, ops_rules_text):
+    return (f"{C.MD_BEGIN}\n{agent_rules_text.rstrip()}\n{C.MD_END}",
+            f"{C.RULES_MD_BEGIN}\n{ops_rules_text.rstrip()}\n{C.RULES_MD_END}")
+
+
 def sync_md(path, agent_rules_text, ops_rules_text):
     path = Path(path)
     old = path.read_text() if path.exists() else ""
     stripped = _strip_md_block(old, C.MD_BEGIN, C.MD_END)
     stripped = _strip_md_block(stripped, C.RULES_MD_BEGIN, C.RULES_MD_END)
     body = stripped.rstrip("\n")
-    blocks = (
-        f"{C.MD_BEGIN}\n{agent_rules_text.rstrip()}\n{C.MD_END}\n\n"
-        f"{C.RULES_MD_BEGIN}\n{ops_rules_text.rstrip()}\n{C.RULES_MD_END}\n"
-    )
+    blocks = "\n\n".join(md_blocks(agent_rules_text, ops_rules_text)) + "\n"
     return path, (body + "\n\n" + blocks) if body else blocks
 
 
@@ -231,8 +258,9 @@ def main():
     try:
         p, new, removed = sync_agy(plan, targets)
         write(p, new, a.dry_run, a.quiet, changed)
-        if removed and not a.dry_run:
-            print(f"antigravity: removed from auto-allow (they print files): {', '.join(removed)}")
+        if removed:
+            print(f"antigravity: {'would remove' if a.dry_run else 'removed'} from auto-allow (not on the safe list; "
+                  f"see agy_safe_commands in config.yaml): {', '.join(map(str, removed))}")
     except Exception as e:
         failed.append(f"antigravity: {type(e).__name__}: {e}")
     for name, fn in (("antigravity-hooks", sync_agy_hooks), ("codex-rules", sync_codex_rules)):
@@ -244,8 +272,11 @@ def main():
     agent_rules_text = C.AGENT_RULES.read_text()
     ops_rules_text = C.OPS_RULES.read_text()
     for md in (C.codex_agents_md(plan.home), C.agy_rules_md(plan.home)):
-        p, new = sync_md(md, agent_rules_text, ops_rules_text)
-        write(p, new, a.dry_run, a.quiet, changed)
+        try:
+            p, new = sync_md(md, agent_rules_text, ops_rules_text)
+            write(p, new, a.dry_run, a.quiet, changed)
+        except Exception as e:
+            failed.append(f"{md.name}: {type(e).__name__}: {e}")
     if (C.codex_agents_md(plan.home).parent / "AGENTS.override.md").exists():
         print("WARN ~/.codex/AGENTS.override.md exists: Codex reads it instead of AGENTS.md")
     new_keys = [t for t in targets if t["label"].startswith("discovered")]

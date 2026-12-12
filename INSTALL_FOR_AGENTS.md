@@ -42,6 +42,10 @@ All tests must pass (`ALL TESTS PASSED`).
 <python_bin> core/bin/check_agents.py
 ```
 
+Read the dry run with the user before applying: it lists every Antigravity auto-allow rule that will be removed (keep a
+harmless one by adding it to `agy_safe_commands` in `config.yaml`). Sync never runs by itself; after changing or pulling
+this repo, review `git log -p core/` and rerun it. In a deployed copy set `protect_toolkit: true` in `config.yaml`.
+
 For **Claude Code**, also tell the user to add one `@` import line to `~/.claude/CLAUDE.md` pointing to `<abs-path>/core/RULES.md` (and optionally `<abs-path>/hpc-sge/RULES.hpc.md` if using the HPC pack).
 
 If the **`mcp/`** pack was selected, also give:
@@ -56,11 +60,11 @@ For each project repo the user wants managed:
 1. Add a thin `AGENTS.md` from `core/templates/repo_AGENTS.md` pointing Codex/Antigravity to `CLAUDE.md`.
 2. If the repo has `.claude/skills/`, copy `core/templates/repo_skills.json` to `<repo>/.agents/skills.json`.
 3. If the repo wants git-safety guards:
-   - Install `guards/bin/git_guard.sh` via `git config core.hooksPath` (see `guards/README.md`).
+   - Install `guards/bin/git_guard.sh --staged` via `git config core.hooksPath` (see `guards/README.md`).
    - Copy `guards/templates/agy_hooks.json` to `<repo>/.agents/hooks.json` (update the absolute path to `guards/bin/agy_pretool_guard.py`).
-   - Merge `guards/templates/claude_settings.json` denies into `<repo>/.claude/settings.json`.
+   - Merge `guards/templates/claude_settings.json` (denies and the `PreToolUse` hook, with its absolute path) into `<repo>/.claude/settings.json`.
 4. *(If `mcp/` selected)* Add the repo to `mcp/repos.yaml` and run `mcp/bin/mcp_setup.py <repo> --apply`.
 
 ## Step 6 — 30-second live smoke test (after restarting CLIs)
 1. In an onboarded repo, confirm `git stash list` is blocked before execution and `git status -sb` passes.
-2. Post a test ping via `bus/bin/bus.py post --from supervisor --to <repo> --subject "Bus smoke test"`, send a prompt in that repo's Claude or Antigravity session, verify the 1-line header ping arrives once and debounces to 0 tokens on the next turn, then `bus.py ack <id>`.
+2. From a supervisor directory (your own terminal, or a session started there), post a test ping via `bus/bin/bus.py post --to <repo> --subject "Bus smoke test"`, send a prompt in that repo's Claude or Antigravity session, verify the 1-line header ping arrives once and debounces to 0 tokens on the next turn, then `bus.py ack <id>`.

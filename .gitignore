@@ -7,6 +7,13 @@ mcp/repos.yaml
 # Runtime cross-CLI mailbox state
 bus/runtime/
 
+# Keys never belong in a repo
+.env
+*.env
+*.pem
+*.key
+credentials*
+
 # Python caches & backups
 __pycache__/
 *.pyc
