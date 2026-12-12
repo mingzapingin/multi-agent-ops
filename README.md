@@ -42,14 +42,39 @@ Your agent will ask a few setup questions, create your gitignored local configs 
 | **Global rules** | `~/.claude/CLAUDE.md` (`@` import) | `~/.gemini/GEMINI.md` (managed blocks, < 24 KB) | `~/.codex/AGENTS.md` (managed blocks) |
 | **Repo rules** | `<repo>/CLAUDE.md` | Thin `<repo>/AGENTS.md` pointer | Thin `<repo>/AGENTS.md` pointer |
 | **Secret/key denies** | `~/.claude/settings.json` `Read`/`Edit`/`Bash` | `allowNonWorkspaceAccess=false`, `read_file` denies, only safe-listed commands stay in allow | `approvals_reviewer="user"`, `lab` sandbox profile, token env vars dropped |
-| **Git-safety denies** | `.claude/settings.json` + `git_guard.sh` | `.agents/hooks.json` (`deny` / `ask`) + `git_guard.sh` | `~/.codex/rules/multi_agent_git_safety.rules` + `git_guard.sh` |
+| **Git-safety denies** | `.claude/settings.json` + `agy_pretool_guard.py --format claude` + `git_guard.sh` | `.agents/hooks.json` (`deny` / `ask`) + `git_guard.sh` | `~/.codex/rules/multi_agent_git_safety.rules` + `git_guard.sh` |
 | **Cross-CLI bus** | `SessionStart` + `UserPromptSubmit` hooks (`0` tokens idle) | `SessionStart` + `PreInvocation` (`invocationNum==0`, `0` tokens idle) | `bus.py check` at start/step boundaries |
-| **Startup audit** | `SessionStart` hook | `~/.gemini/config/hooks.json` (`agy_session_start.py`) | Manual (`check_agents.py`) |
+| **Startup audit** | Read-only `SessionStart` audit | `~/.gemini/config/hooks.json` (read-only `agy_session_start.py`) | Manual (`check_agents.py`) |
+
+---
+
+## Security Hardening
+
+Recent hardening across every module (covered by `tests/security_tests.py`):
+
+- **Agent config sync & audit (`core/`):**
+  - `agy_session_start.py` is strictly **read-only** — edits to rules reach agent configs only when the human runs `sync_agents.py`.
+  - Claude Code deny rules use real absolute `//path` syntax for paths outside `~/` (rejecting ineffective single-slash `/path` rules) and optionally protect the toolkit itself (`protect_toolkit: true`).
+  - Antigravity `permissions.allow` uses a strict **safelist** (`AGY_SAFE`, extendable via `agy_safe_commands` in `config.yaml`) instead of a blocklist.
+  - `check_agents.py` verifies the full Claude deny list, Codex managed settings, and exact managed rule text; `sync_agents.py` refuses unpaired markers, escapes TOML paths, and creates unique `0600` backups.
+- **Git guards & worktree merges (`guards/`, `worktrees/`):**
+  - `git_guard.sh` reads NUL-separated `git diff --raw -z` (`--staged`), fails closed on unknown/option-like refs and malformed stdin, blocks files replacing the **parent** of a shared ignored directory (e.g. a file named `data` over `data/derived`), and honours `GIT_GUARD_EXTRA_DIRS`.
+  - `worktree_merge.sh` resolves and pins one commit SHA before checking and merging, rejects invalid/leading-`-` task IDs, drops env overrides of the guard binary, and alarms if any shared directory disappears or becomes a symlink.
+  - `agy_pretool_guard.py` pairs regexes with a shell tokenizer (quotes, `-C`/`-c`, redirections, flag clusters like `-nm`, abbreviated `--no-verif`, `bash -c`, `eval`, `git -c alias.*`, heredocs) and supports both `--format agy` and `--format claude`.
+- **Cross-CLI bus (`bus/`):**
+  - Strict message-ID validation (`MSG_ID_RE`) prevents path traversal in `read`/`ack`/`unhold`; `--body-file` refuses hidden paths (allowing `.worktrees`).
+  - Sender identity is derived (never declared); `supervisor` privileges require every ancestor agent process to have started in a configured `supervisor_dirs` path (or a human terminal there), and folder names can never collide with reserved `supervisor`/`all`.
+  - `fcntl.flock` serializes owner-lock and ack updates; runtime directories are enforced `0700` (`0600` files); control/bidi characters are stripped and hook output frames bus text as data, not instructions.
+- **MCP bridge & sealed repos (`mcp/`):**
+  - `stdio_http_bridge.py` takes URLs only from the installed `servers.yaml`, requires registered non-writable helpers (with optional `helper_sha256` pin), disables HTTP redirects and plain-HTTP proxies, filters every `tools/list` reply regardless of reply ID, and allowlists MCP methods.
+  - `mcp_setup.py --user` denies running/editing headers helpers by hand; `check_mcp.py` scans URLs and inline args for embedded keys and fails closed on `literature: sealed` repos across Claude, Antigravity, and Codex (`web_search = "disabled"`).
+- **HPC waiter (`hpc-sge/`):**
+  - `qwait.sh` validates numeric intervals (min 10 s) and exits `5` (`UNKNOWN`) after consecutive `qstat` failures rather than falsely treating a scheduler hiccup as job completion.
 
 ## Requirements
 - **Python ≥ 3.11** (for `tomllib` in `sync_agents.py`, `check_agents.py`, `mcp_setup.py`, `check_mcp.py`) + **PyYAML** (`pip install pyyaml`).
 - `bus/bin/bus.py` and `guards/bin/agy_pretool_guard.py` are **stdlib-only** (and `bus.py` runs even on Python 3.6+).
-- Run the self-contained fake-`$HOME` test suite anytime:
+- Run the self-contained fake-`$HOME` test & security regression suite (`tests/run_tests.py` + `tests/security_tests.py`) anytime:
   ```bash
   python3 tests/run_tests.py
   ```
