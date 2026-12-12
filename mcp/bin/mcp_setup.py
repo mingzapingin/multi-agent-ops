@@ -32,8 +32,18 @@ def write(path, new, apply):
     path.parent.mkdir(parents=True, exist_ok=True)
     keep = path.stat().st_mode & 0o777 if path.exists() else 0o644
     if path.exists():
-        bak = path.with_name(path.name + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-        with os.fdopen(os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        for n in range(100):
+            suf = f"{stamp}-{n}" if n else stamp
+            bak = path.with_name(path.name + f".bak-{suf}")
+            try:
+                fd_bak = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(f"could not create unique backup for {path}")
+        with os.fdopen(fd_bak, "w") as f:
             f.write(old)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     with os.fdopen(fd, "w") as f:

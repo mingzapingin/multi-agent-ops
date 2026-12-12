@@ -4,7 +4,7 @@
 #   usage: worktree_merge.sh <taskId> "<acceptance summary>" [main-branch]
 set -euo pipefail
 id=${1:?usage: worktree_merge.sh <taskId> "<summary>" [main-branch]}
-case "$id" in ''|.*|*[!a-zA-Z0-9._-]*|*..*) echo "invalid task id: $id" >&2; exit 2 ;; esac
+case "$id" in ''|.*|-*|*[!a-zA-Z0-9._-]*|*..*) echo "invalid task id: $id" >&2; exit 2 ;; esac
 why=${2:?give an acceptance summary}
 base=${3:-$(git symbolic-ref --short HEAD 2>/dev/null || echo main)}
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)

@@ -142,6 +142,8 @@ def test_worktree_merge():
         assert '"$GUARD" --branch "$sha"' in merge.read_text() and 'git merge --no-ff "$sha"' in merge.read_text()
         bad = run([REPO / "worktrees/bin/worktree_new.sh", "t9", "--force"], cwd=r)
         assert bad.returncode == 2, (bad.stdout, bad.stderr)
+        assert run([REPO / "worktrees/bin/worktree_new.sh", "--force"], cwd=r).returncode == 2
+        assert run([merge, "--force", "ok"], cwd=r).returncode == 2
     print("[PASS] security: worktree merge cannot delete shared data, skip the guard, or merge an unchecked commit")
 
 
@@ -414,6 +416,12 @@ def test_core():
         assert fs[str(home / 'we"ird')] == "deny" and fs[str(REPO / "core")] == "read"
         for b in home.rglob("*.bak-*"):
             assert b.stat().st_mode & 0o077 == 0, b
+        # Back-to-back writes within the same second create distinct private backups (no FileExistsError).
+        agy.write_text(json.dumps({"permissions": {"allow": ok + ["command(bash)"]}}))
+        assert tool("sync_agents.py").returncode == 0
+        agy.write_text(json.dumps({"permissions": {"allow": ok + ["command(perl)"]}}))
+        assert tool("sync_agents.py").returncode == 0
+        assert len(list(agy.parent.glob("settings.json.bak-*"))) >= 3
 
         # The old single-slash rule protects nothing, and the audit says so.
         sys.path.insert(0, str(REPO / "core/bin"))
