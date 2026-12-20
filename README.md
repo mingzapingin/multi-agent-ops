@@ -7,13 +7,13 @@ When you use more than one AI coding CLI on the same machine, safety rules, API-
 
 ## Quick Start (Clone & Let Your Agent Set It Up)
 ```bash
-git clone <your-repo-url> multi-agent-ops
+git clone https://github.com/mingzapingin/multi-agent-ops.git
 cd multi-agent-ops
 ```
 Then open **Claude Code**, **Antigravity (`agy`)**, or **Codex** inside `multi-agent-ops/` and tell it:
 > *"Read `INSTALL_FOR_AGENTS.md` and configure `multi-agent-ops` for my workspace."*
 
-Your agent will ask a few setup questions, create your gitignored local configs from `*.example.yaml`, run the fake-`$HOME` test suite, and print the exact commands for **you** to apply to your real `$HOME` (with automatic `*.bak-<timestamp>` backups).
+Your agent will ask a few setup questions (workspace layout, CLIs, optional packs, key paths, safe Antigravity commands, and toolkit protection), create your gitignored local configs from `*.example.yaml`, run the fake-`$HOME` functional & security regression suite, and print the `--dry-run` + apply commands for **you** to run on your real `$HOME` (with private `0600` `*.bak-<timestamp>` backups).
 
 ---
 

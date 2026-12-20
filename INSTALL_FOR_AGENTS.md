@@ -3,19 +3,21 @@
 Read this file when the user asks you to set up `multi-agent-ops` on their machine. Follow every step in order and
 **never read, print, copy, or modify real API keys or login files**.
 
-## Step 1 — Ask the user 4 setup questions
+## Step 1 — Ask the user 6 setup questions
 Before editing anything, ask the user:
 1. **Workspace root:** What directory holds your project repos (e.g., `~/projects`)? Which directory(ies) should act as the `supervisor` address?
 2. **Which CLIs do you use?** (`claude`, `agy`, `codex` — any subset or all three.)
 3. **Which optional packs do you want?**
    - `mcp/` (per-repo tiered MCP + stdio-to-HTTP auth bridge)
    - `worktrees/` (parallel 1-worktree-per-task workflow)
-   - `hpc-sge/` (HPC / SGE login-node CPU & `qsub` helpers)
+   - `hpc-sge/` (HPC / SGE login-node CPU, `qcheck.py` queue planner/diagnoser, and `qwait.sh`)
 4. **Key paths to guard (paths only, never contents!):** Which `~/.config/<service>/credentials.env` folders or login paths should be listed in `core/services.yaml`?
+5. **Safe workflow commands for Antigravity (`agy_safe_commands`):** If using `agy`, do you want to pre-allow safe non-file-printing daily commands (e.g., `git add`, `git commit`, `git show`, `chmod`, `bash -n`, `python3 -m py_compile`, plus `qstat`/`qsub` and exact paths to `qcheck.py`/`qwait.sh`/`agent_cpu.sh` if using `hpc-sge/`) so agents don't pause on routine steps?
+6. **Toolkit protection (`protect_toolkit`):** Is this a deployed copy (`protect_toolkit: true`, denying agents from editing toolkit scripts/hooks) or a development checkout (`false`)?
 
 ## Step 2 — Create local gitignored configs
 Copy the `*.example.yaml` templates to their gitignored local paths and fill in the user's answers:
-- `config.example.yaml` → `config.yaml` (set `workspace_root`, `supervisor_dirs`, `python_bin` — verify `python_bin` is Python ≥ 3.11 with `pyyaml`).
+- `config.example.yaml` → `config.yaml` (set `workspace_root`, `supervisor_dirs`, `python_bin` — verify `python_bin` is Python ≥ 3.11 with `pyyaml` — plus `agy_safe_commands`, `protect_toolkit`, and `packs`).
 - `core/services.example.yaml` → `core/services.yaml` (paths and metadata only; never secrets).
 - *(If `mcp/` selected)* `mcp/servers.example.yaml` → `mcp/servers.yaml` and `mcp/repos.example.yaml` → `mcp/repos.yaml`.
 
