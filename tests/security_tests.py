@@ -489,8 +489,94 @@ def test_qwait():
     print("[PASS] security: qwait.sh reports unknown state and rejects bad intervals")
 
 
+def test_qcheck_security():
+    qcheck = [PY, str(REPO / "hpc-sge/bin/qcheck.py")]
+    # Reject option-like / malformed CLI inputs before invoking any SGE binary.
+    for bad in (
+        ["--job=-f"], ["123;id"], ["9" * 20], ["--user=-x"], ["--user", "a b"],
+        ["--plan", "--pe=-omp"], ["--plan", "--gpu-type=L40S;id"], ["--plan", "--queue=-all"],
+        ["--mine", "--limit", "0"], ["--mine", "--limit", "101"],
+    ):
+        r = run(qcheck + bad)
+        assert r.returncode == 64, (bad, r.returncode, r.stderr)
+
+    with tempfile.TemporaryDirectory(prefix="mao_sec_qc_") as td:
+        td = Path(td)
+        log_qconf = td / "qconf.log"
+        log_qalter = td / "qalter.log"
+
+        def fake(name, body):
+            p = td / name
+            p.write_text("#!/bin/sh\n" + body + "\n")
+            os.chmod(p, 0o700)
+
+        fake("qstat", r"""
+case "$*" in
+  "-g c -U "*|"-g c")
+    printf 'CLUSTER QUEUE CQLOAD USED RES AVAIL TOTAL aoACDS cdsuE\n'
+    printf '----------------------------------------------------\n'
+    printf 'cpu_q 0.10 4 0 28 32 0 0\n'
+    printf -- '-evil 0.00 0 0 16 16 0 0\n'
+    ;;
+  "-u *")
+    printf 'job-ID prior name user state submit/start at queue slots\n'
+    printf '201 0.0 bob_job bob qw 12/20/2026 06:00:00 2\n'
+    printf '202 0.0 hold_me alice hqw 12/20/2026 06:01:00 2\n'
+    printf '203 0.0 bad_esc alice Eqw 12/20/2026 06:02:00 2\n'
+    printf '204 0.0 my_qw1 alice qw 12/20/2026 06:03:00 2\n'
+    printf '205 0.0 my_qw2 alice qw 12/20/2026 06:04:00 2\n'
+    printf '206 0.0 my_qw3 alice qw 12/20/2026 06:05:00 2\n'
+    ;;
+  "-j 201")
+    printf 'owner: bob\njob_name: bob_job\n'
+    ;;
+  "-j 202")
+    printf 'owner: alice\njob_name: hold_me\njid_predecessor_list: 201\n'
+    ;;
+  "-j 203")
+    printf 'owner: alice\njob_name: \033[31mevil\342\200\256name\nerror reason 1: \033[31mboom\342\200\256path\007\n'
+    ;;
+  "-j 204"|"-j 205"|"-j 206")
+    printf 'owner: alice\njob_name: my_qw\nparallel environment: omp range: 2\n'
+    ;;
+esac
+""")
+        fake("qconf", f'echo "$*" >> {log_qconf}\nprintf "qname cpu_q\\nqtype BATCH\\npe_list omp\\nslots 32\\nh_rt 12:00:00\\n"')
+        fake("qhost", r"""
+printf 'HOSTNAME ARCH NCPU LOAD MEMTOT MEMUSE SWAPTO SWAPUS\n'
+printf 'n1 linux-x64 32 0.10 128.0G 2.0G 8.0G 0.0\n'
+printf '   cpu_q BIP 0/4/32\n'
+""")
+        fake("qalter", f'echo "$*" >> {log_qalter}\necho "verification: found suitable queue(s)"')
+        env_m = {"PATH": f"{td}:{os.environ['PATH']}"}
+
+        # 1. Option-like queue name `-evil` is never passed to qconf -sq.
+        r0 = run(qcheck + ["--user", "alice"], env_extra=env_m)
+        assert r0.returncode == 0, (r0.returncode, r0.stderr)
+        assert "-evil" not in log_qconf.read_text(), log_qconf.read_text()
+
+        # 2. ANSI escapes, control chars, and Unicode bidi overrides are stripped from Eqw output.
+        r203 = run(qcheck + ["--user", "alice", "203"], env_extra=env_m)
+        assert r203.returncode == 2
+        assert "\x1b" not in r203.stdout and "\u202e" not in r203.stdout and "\x07" not in r203.stdout, repr(r203.stdout)
+        assert "boompath" in r203.stdout
+
+        # 3. qalter is never called on another user's job (201) or a held job (202).
+        assert run(qcheck + ["--user", "alice", "201"], env_extra=env_m).returncode == 0
+        assert run(qcheck + ["--user", "alice", "202"], env_extra=env_m).returncode == 0
+        assert not log_qalter.exists(), log_qalter.read_text()
+
+        # 4. --mine --limit 2 bounds per-job qalter calls and only uses `-w v <digits>`.
+        rm = run(qcheck + ["--user", "alice", "--mine", "--limit", "2"], env_extra=env_m)
+        assert "more pending jobs omitted" in rm.stdout, rm.stdout
+        if log_qalter.exists():
+            for ln in log_qalter.read_text().splitlines():
+                assert re.fullmatch(r"-w v [0-9]+", ln.strip()), ln
+    print("[PASS] security: qcheck.py strips escapes/bidi, blocks option injection, bounds --mine, guards qalter")
+
+
 TESTS = [test_pretool_guard, test_git_guard, test_worktree_merge, test_bus, test_mcp_bridge, test_mcp_audit, test_core,
-         test_qwait]
+         test_qwait, test_qcheck_security]
 
 
 def main():

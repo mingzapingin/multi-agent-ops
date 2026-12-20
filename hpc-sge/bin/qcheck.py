@@ -26,14 +26,34 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime
 
 DEFAULT_UTILITY_QUEUES = {"download", "virtualgl", "onrcc-vgl"}
 UNUSABLE_FLAGS = set("duEcSs")
 ALARM_FLAGS = set("aA")
-JOB_ID_RE = re.compile(r"^[0-9]+$")
+JOB_ID_RE = re.compile(r"^[0-9]{1,12}$")
 USER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+IDENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+MAX_MINE_LIMIT = 100
+
+
+def clean_text(val, max_len=200):
+    """Strip ANSI escapes, ASCII control chars, and Unicode format/bidi overrides from untrusted SGE output."""
+    if val is None:
+        return ""
+    s = ANSI_RE.sub("", str(val))
+    s = "".join(c for c in s if unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp"))
+    s = " ".join(s.split())
+    if len(s) > max_len:
+        s = s[: max_len - 3] + "..."
+    return s
+
+
+def safe_ident(val):
+    return bool(val) and not val.startswith("-") and bool(IDENT_RE.match(val))
 
 
 def get_utility_queues():
@@ -274,7 +294,9 @@ def parse_qstat_g_c(text):
     for line in text.splitlines():
         parts = line.split()
         if len(parts) == 8 and parts[2].isdigit():
-            qname = parts[0]
+            qname = clean_text(parts[0], 64)
+            if not safe_ident(qname):
+                continue
             try:
                 load = float(parts[1])
             except ValueError:
@@ -350,7 +372,7 @@ def fetch_accessible_queues(user):
     to_query = [
         q.name
         for q in queues.values()
-        if q.name not in util and (not q.is_pub or q.avail > 0 or q.used > 0)
+        if safe_ident(q.name) and q.name not in util and (not q.is_pub or q.avail > 0 or q.used > 0)
     ]
     if to_query:
         rc2, out2, _ = run_cmd(["qconf", "-sq", ",".join(to_query)])
@@ -380,7 +402,7 @@ def parse_qhost(text):
             except ValueError:
                 load = None
             cur = HostInfo(
-                hostname=parts[0],
+                hostname=clean_text(parts[0], 80),
                 ncpu=ncpu,
                 load=load,
                 mem_total_gb=parse_mem_gb(parts[4]),
@@ -404,7 +426,7 @@ def parse_qhost(text):
                     except ValueError:
                         pass
                 elif k == "gpu_type":
-                    cur.gpu_type = v
+                    cur.gpu_type = clean_text(v, 40)
                 elif k == "gpu_compute_capability":
                     try:
                         cur.gpu_c = float(v)
@@ -474,13 +496,13 @@ def parse_qstat_u(text, user):
 
         rec = {
             "job_id": jid,
-            "name": name,
-            "user": juser,
-            "state": state,
-            "datetime": "%s %s" % (date, time_s),
-            "queue_host": qhost_str,
+            "name": clean_text(name, 64),
+            "user": clean_text(juser, 40),
+            "state": clean_text(state, 12),
+            "datetime": clean_text("%s %s" % (date, time_s), 32),
+            "queue_host": clean_text(qhost_str, 80),
             "slots": slots,
-            "ja": ja,
+            "ja": clean_text(ja, 40),
         }
         jobs_by_id[jid].append(rec)
         if juser == user:
@@ -536,13 +558,15 @@ def parse_qstat_j_text(job_id, text):
     for line in text.splitlines():
         if line.startswith("scheduling info:"):
             in_sched = True
-            rest = line.split(":", 1)[1].strip()
+            rest = clean_text(line.split(":", 1)[1], 200)
             if rest:
                 spec.sched_info.append(rest)
             continue
         if in_sched:
             if line.startswith(" ") or line.startswith("\t"):
-                spec.sched_info.append(line.strip())
+                cleaned = clean_text(line, 200)
+                if cleaned:
+                    spec.sched_info.append(cleaned)
                 continue
             else:
                 in_sched = False
@@ -552,11 +576,11 @@ def parse_qstat_j_text(job_id, text):
         k = k.strip()
         v = v.strip()
         if k == "owner":
-            spec.owner = v
+            spec.owner = clean_text(v, 40)
         elif k == "project":
-            spec.project = v
+            spec.project = clean_text(v, 40)
         elif k == "job_name":
-            spec.name = v
+            spec.name = clean_text(v, 64)
         elif k == "submission_time":
             for fmt in ("%a %b %d %H:%M:%S %Y", "%m/%d/%Y %H:%M:%S"):
                 try:
@@ -595,11 +619,11 @@ def parse_qstat_j_text(job_id, text):
                     elif rk == "gpu_memory":
                         spec.gpu_mem_gb = parse_mem_gb(rv)
         elif k == "hard_queue_list":
-            spec.hard_queues = [q.strip() for q in v.split(",") if q.strip()]
+            spec.hard_queues = [clean_text(q, 64) for q in v.split(",") if safe_ident(q.strip())]
         elif k in ("jid_predecessor_list", "jid_predecessor_list (req)"):
-            spec.predecessors.extend(x.strip() for x in v.split(",") if x.strip())
+            spec.predecessors.extend(clean_text(x, 32) for x in v.split(",") if x.strip())
         elif k.lower().startswith("error reason"):
-            spec.error_reasons.append("%s: %s" % (k, v))
+            spec.error_reasons.append(clean_text("%s: %s" % (k, v), 200))
     return spec
 
 
@@ -1152,12 +1176,12 @@ def diagnose_one_job(job_id, user, queues, hosts, jobs, as_json):
 
     qalter_msg = None
     qalter_unrunnable = False
-    if juser == user:
+    if juser == user and JOB_ID_RE.match(job_id):
         rc, out, err = run_cmd(["qalter", "-w", "v", job_id])
         combined = (out + "\n" + err).strip()
         if "no suitable queues" in combined:
             qalter_unrunnable = True
-        qalter_msg = [ln.strip() for ln in combined.splitlines() if ln.strip()][-4:]
+        qalter_msg = [clean_text(ln, 200) for ln in combined.splitlines() if clean_text(ln, 200)][-4:]
 
     util = get_utility_queues()
     ev = evaluate_spec(spec, queues, hosts, utility_queues=util)
@@ -1363,6 +1387,7 @@ def main(argv=None):
     parser.add_argument("job_id", nargs="?", help="Numeric job ID to diagnose (waiting vs starved vs unrunnable)")
     parser.add_argument("--job", "-j", dest="job_opt", help="Numeric job ID to diagnose")
     parser.add_argument("--mine", action="store_true", help="Diagnose all of your queued/error jobs")
+    parser.add_argument("--limit", type=int, default=20, help="[--mine] Max pending jobs to diagnose (default: 20, max: 100)")
     parser.add_argument("--plan", action="store_true", help="Dry-run a planned resource request against live nodes")
     parser.add_argument("--slots", type=int, default=1, help="[--plan] CPU slots (default: 1)")
     parser.add_argument("--pe", default=None, help="[--plan] Parallel environment (default: omp if slots>1)")
@@ -1380,9 +1405,20 @@ def main(argv=None):
     if not USER_RE.match(args.user) or args.user.startswith("-"):
         print("qcheck usage error: invalid --user value", file=sys.stderr)
         return 64
-    if args.slots < 1 or args.gpus < 0:
-        print("qcheck usage error: --slots must be >= 1 and --gpus must be >= 0", file=sys.stderr)
+    if args.slots < 1 or args.gpus < 0 or args.limit < 1 or args.limit > MAX_MINE_LIMIT:
+        print("qcheck usage error: --slots >= 1, --gpus >= 0, and 1 <= --limit <= %d required" % MAX_MINE_LIMIT, file=sys.stderr)
         return 64
+    if args.pe is not None and not safe_ident(args.pe):
+        print("qcheck usage error: invalid --pe value", file=sys.stderr)
+        return 64
+    if args.gpu_type is not None and not safe_ident(args.gpu_type):
+        print("qcheck usage error: invalid --gpu-type value", file=sys.stderr)
+        return 64
+    if args.queue is not None:
+        qlist = [q.strip() for q in args.queue.split(",") if q.strip()]
+        if not qlist or not all(safe_ident(q) for q in qlist):
+            print("qcheck usage error: invalid --queue value", file=sys.stderr)
+            return 64
 
     target_job = args.job_opt or args.job_id
     if target_job is not None and not JOB_ID_RE.match(target_job):
@@ -1419,13 +1455,18 @@ def main(argv=None):
                 return 0
             worst_rc = 0
             results = []
-            for jid in pending_ids:
+            truncated = max(0, len(pending_ids) - args.limit)
+            for jid in pending_ids[: args.limit]:
+                if not JOB_ID_RE.match(jid):
+                    continue
                 rc, res = diagnose_one_job(jid, args.user, queues, hosts, jobs, args.json)
                 results.append(res)
                 if rc > worst_rc:
                     worst_rc = rc
             if args.json:
-                print(json.dumps({"user": args.user, "pending_jobs": results}, indent=2))
+                print(json.dumps({"user": args.user, "pending_jobs": results, "truncated": truncated}, indent=2))
+            elif truncated:
+                print("... (%d more pending jobs omitted; pass --limit N or a specific JOBID)" % truncated)
             return worst_rc
         return cmd_overview(args.user, args.json)
     except RuntimeError as e:
