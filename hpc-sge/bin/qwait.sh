@@ -52,8 +52,13 @@ while :; do
     fi
     if [ "$mins" -ge "$maxqw" ]; then
       echo "$now job $id still qw after ${mins} min with a valid request. Diagnose before waiting further:"
-      qstat -j "$id" 2>/dev/null | grep -E '^(hard resource_list|parallel environment|project)'
-      echo "  cluster pending jobs: $(qstat -u '*' -s p 2>/dev/null | tail -n +3 | wc -l)"
+      qcheck="$(dirname "$0")/qcheck.py"
+      if [ -x "$qcheck" ]; then
+        "$qcheck" "$id" || true
+      else
+        qstat -j "$id" 2>/dev/null | grep -E '^(hard resource_list|parallel environment|project)'
+        echo "  cluster pending jobs: $(qstat -u '*' -s p 2>/dev/null | tail -n +3 | wc -l)"
+      fi
       exit 4
     fi
   fi

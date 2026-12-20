@@ -12,6 +12,7 @@ Optional add-on to `core/RULES.md` for shared HPC clusters with login-node CPU r
 - **HPC-C3** Size cores, memory, and `h_rt` from a measured run (×1.5–2 headroom) and document the basis in the submit script; print stage progress lines.
 - **HPC-D1** Check every submitted job **5–20 min after `qsub`** and classify it: `r` (running), `E`/`Eqw` (fix & resubmit), `qw` (`qalter -w v` to distinguish unrunnable request vs. queue pressure).
 - **HPC-D2** Never wait with a blind `qstat` loop. Use `hpc-sge/bin/qwait.sh <job_id>` in the background (exits 0 done, 2 error, 3 unrunnable, 4 still `qw` at threshold), then read the job log.
+- **HPC-D3** Before submitting or when a valid job stays `qw` past 20 min, run `hpc-sge/bin/qcheck.py` (overview / `--plan`) or `hpc-sge/bin/qcheck.py <job_id>` (separates genuine queue pressure from requests starving on idle nodes, e.g. high `mem_per_core`, overly strict `h_rt`, or slot-width mismatches).
 
 ## Storage & `$HOME` quota
 - **HPC-E1** Keep caches (`PIP_CACHE_DIR`, `CONDA_PKGS_DIRS`, `MPLCONFIGDIR`, `XDG_CACHE_HOME`, `NUMBA_CACHE_DIR`) inside project storage rather than small `$HOME` quotas.

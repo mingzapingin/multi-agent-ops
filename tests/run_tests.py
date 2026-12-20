@@ -257,7 +257,230 @@ def test_hpc_and_worktrees_scripts():
                "worktrees/bin/worktree_merge.sh", "hpc-sge/bin/agent_cpu.sh", "hpc-sge/bin/qwait.sh"):
         chk = run(["bash", "-n", str(REPO / sh)])
         assert chk.returncode == 0, (sh, chk.stderr)
+    chk_py = run([PY, "-m", "py_compile", str(REPO / "hpc-sge/bin/qcheck.py")])
+    assert chk_py.returncode == 0, chk_py.stderr
     print("[PASS] worktrees + hpc-sge + security regressions (traversal, non-numeric pid, bridge URL validation)")
+
+
+def test_qcheck():
+    qcheck = [PY, str(REPO / "hpc-sge/bin/qcheck.py")]
+    # Input validation / injection guards (no SGE needed)
+    for bad in (["../evil"], ["--user=-rf"], ["--user", "bad/user"], ["--plan", "--slots", "0"], ["--plan", "--gpus", "-1"]):
+        rb = run(qcheck + bad)
+        assert rb.returncode == 64, (bad, rb.returncode, rb.stderr)
+
+    with tempfile.TemporaryDirectory(prefix="mao_qcheck_") as td:
+        mockbin = Path(td) / "bin"
+        mockbin.mkdir()
+
+        def mk(name, body):
+            p = mockbin / name
+            p.write_text("#!/bin/sh\n" + body)
+            os.chmod(p, 0o755)
+
+        mk("qstat", r"""
+case "$*" in
+  "-g c -U "*|"-g c")
+    cat <<'EOF'
+CLUSTER QUEUE                   CQLOAD   USED    RES  AVAIL  TOTAL aoACDS  cdsuE
+--------------------------------------------------------------------------------
+cpu_gen                           0.85     60      0      4     64      0      0
+p16                               0.10     16      0     48     64      0      0
+mpi_q                             0.05      0      0    128    128      0      0
+l40s                              0.10     16      0     80     96      0      0
+a40                               0.50     20      0     12     32      0      0
+EOF
+    ;;
+  "-u *")
+    cat <<'EOF'
+job-ID  prior   name       user         state submit/start at     queue                          slots ja-task-ID
+-----------------------------------------------------------------------------------------------------------------
+101     0.50000 run_job    alice        r     12/20/2026 06:00:00 cpu_gen@node-c1                4
+102     0.00000 err_job    alice        Eqw   12/20/2026 06:05:00                                2
+103     0.00000 hold_job   alice        hqw   12/20/2026 06:10:00                                4
+104     0.00000 starve_gpu alice        qw    12/20/2026 06:15:00                                8
+105     0.00000 bad_mem    alice        qw    12/20/2026 06:20:00                                4
+106     0.00000 busy_cpu   alice        qw    12/20/2026 06:25:00                                8
+EOF
+    ;;
+  "-j 102")
+    cat <<'EOF'
+job_number:                 102
+owner:                      alice
+job_name:                   err_job
+error reason    1:          error: can't chdir to /missing/dir
+EOF
+    ;;
+  "-j 103")
+    cat <<'EOF'
+job_number:                 103
+owner:                      alice
+job_name:                   hold_job
+jid_predecessor_list:       101
+EOF
+    ;;
+  "-j 104")
+    cat <<'EOF'
+job_number:                 104
+owner:                      alice
+job_name:                   starve_gpu
+parallel environment:       omp range: 8
+hard resource_list:         mem_per_core=12G,gpus=1,h_rt=86400
+EOF
+    ;;
+  "-j 105")
+    cat <<'EOF'
+job_number:                 105
+owner:                      alice
+job_name:                   bad_mem
+parallel environment:       omp range: 4
+hard resource_list:         mem_per_core=999G
+EOF
+    ;;
+  "-j 106")
+    cat <<'EOF'
+job_number:                 106
+owner:                      alice
+job_name:                   busy_cpu
+parallel environment:       omp range: 8
+hard_queue_list:            cpu_gen
+hard resource_list:         mem_per_core=4G
+EOF
+    ;;
+  *)
+    echo "unexpected qstat args: $*" >&2
+    exit 1
+    ;;
+esac
+""")
+
+        mk("qconf", r"""
+cat <<'EOF'
+qname                 cpu_gen
+qtype                 BATCH INTERACTIVE
+pe_list               omp omp8
+slots                 32
+complex_values        buyin=FALSE
+h_rt                  120:00:00
+qname                 p16
+qtype                 BATCH INTERACTIVE
+pe_list               omp16
+slots                 16
+complex_values        buyin=FALSE
+h_rt                  120:00:00
+qname                 mpi_q
+qtype                 BATCH INTERACTIVE
+pe_list               mpi_64_tasks
+slots                 64
+complex_values        buyin=FALSE
+h_rt                  120:00:00
+qname                 l40s
+qtype                 BATCH INTERACTIVE
+pe_list               omp omp8 omp12 omp16
+slots                 32
+complex_values        buyin=FALSE,no_gpu=FALSE
+h_rt                  48:00:00
+qname                 a40
+qtype                 BATCH INTERACTIVE
+pe_list               omp omp8 omp12 omp16
+slots                 32
+complex_values        buyin=FALSE,no_gpu=FALSE
+h_rt                  48:00:00
+EOF
+""")
+
+        mk("qhost", r"""
+cat <<'EOF'
+HOSTNAME                ARCH         NCPU  LOAD  MEMTOT  MEMUSE  SWAPTO  SWAPUS
+-------------------------------------------------------------------------------
+global                  -               -     -       -       -       -       -
+node-c1                 linux-x64      32 30.00  256.0G   80.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   cpu_gen              BIP   0/30/32
+node-c2                 linux-x64      32 30.00  256.0G   80.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   cpu_gen              BIP   0/30/32
+node-p1                 linux-x64      16  0.00  128.0G    2.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   p16                  BIP   0/0/16
+node-p2                 linux-x64      16  0.00  128.0G    2.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   p16                  BIP   0/0/16
+node-p3                 linux-x64      16  0.00  128.0G    2.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   p16                  BIP   0/0/16
+node-m1                 linux-x64      64  0.00  512.0G    2.0G    8.0G     0.0
+   mpi_q                BIP   0/0/64
+node-g1                 linux-x64      32  0.10  251.0G    4.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   hf:gpu_type=L40S
+   hf:gpu_compute_capability=8.900000
+   hf:gpu_memory=48.000G
+   hc:gpus=4.000000
+   l40s                 BIP   0/4/32
+node-g2                 linux-x64      32  0.10  251.0G    4.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=8.000G
+   hf:gpu_type=L40S
+   hf:gpu_compute_capability=8.900000
+   hf:gpu_memory=48.000G
+   hc:gpus=4.000000
+   l40s                 BIP   0/4/32
+node-g3                 linux-x64      32  4.00  512.0G   40.0G    8.0G     0.0
+    Host Resource(s):      hf:mem_per_core=16.000G
+   hf:gpu_type=A40
+   hf:gpu_compute_capability=8.600000
+   hf:gpu_memory=48.000G
+   hc:gpus=0.000000
+   a40                  BIP   0/20/32
+EOF
+""")
+
+        mk("qalter", r"""
+case "$*" in
+  "-w v 105")
+    echo "verification: no suitable queues"
+    exit 0
+    ;;
+  *)
+    echo "verification: found possible assignment"
+    exit 0
+    ;;
+esac
+""")
+
+        env_mock = {"PATH": str(mockbin) + os.pathsep + os.environ.get("PATH", "")}
+
+        # 1. Overview (--json)
+        ro = run(qcheck + ["--user", "alice", "--json"], env_extra=env_mock)
+        assert ro.returncode == 0, (ro.returncode, ro.stderr)
+        ov = json.loads(ro.stdout)
+        assert ov["gpu_shared"]["free_gpus"] == 8
+        assert any(q["queue"] == "a40" and q["free_gpus"] == 0 for q in ov["gpu_shared"]["queues"])
+        assert any(q["queue"] == "mpi_q" for q in ov["cpu_mpi_only"])
+        assert ov["cluster"]["qw_lines"] == 3 and ov["cluster"]["hqw_lines"] == 1 and ov["cluster"]["eqw_lines"] == 1
+
+        # 2. Planner modes
+        rp_bot = run(qcheck + ["--user", "alice", "--plan", "--slots", "12", "--mem", "4G"], env_extra=env_mock)
+        assert rp_bot.returncode == 4 and "BOTTLENECKED_ON_IDLE_NODES" in rp_bot.stdout and "p16" in rp_bot.stdout, rp_bot.stdout
+        rp_ok = run(qcheck + ["--user", "alice", "--plan", "--slots", "16", "--mem", "4G"], env_extra=env_mock)
+        assert rp_ok.returncode == 0 and "READY_NOW" in rp_ok.stdout, rp_ok.stdout
+        rp_bad = run(qcheck + ["--user", "alice", "--plan", "--slots", "4", "--mem", "999G"], env_extra=env_mock)
+        assert rp_bad.returncode == 3 and "UNRUNNABLE_NO_MATCHING_NODES" in rp_bad.stdout, rp_bad.stdout
+
+        # 3. Job diagnosis across all states
+        r101 = run(qcheck + ["--user", "alice", "101"], env_extra=env_mock)
+        assert r101.returncode == 0 and "RUNNING" in r101.stdout, r101.stdout
+        r102 = run(qcheck + ["--user", "alice", "102"], env_extra=env_mock)
+        assert r102.returncode == 2 and "UNRUNNABLE [ERROR STATE" in r102.stdout, r102.stdout
+        r103 = run(qcheck + ["--user", "alice", "103"], env_extra=env_mock)
+        assert r103.returncode == 0 and "HELD" in r103.stdout and "101" in r103.stdout, r103.stdout
+        r104 = run(qcheck + ["--user", "alice", "104"], env_extra=env_mock)
+        assert r104.returncode == 4 and "STARVED_BY_REQUEST_ON_IDLE_NODES" in r104.stdout and "12 slots x 8G/core" in r104.stdout, r104.stdout
+        r105 = run(qcheck + ["--user", "alice", "105"], env_extra=env_mock)
+        assert r105.returncode == 3 and "UNRUNNABLE_INVALID_REQUEST" in r105.stdout, r105.stdout
+        r106 = run(qcheck + ["--user", "alice", "106"], env_extra=env_mock)
+        assert r106.returncode == 0 and "WAITING_QUEUE_PRESSURE" in r106.stdout, r106.stdout
+    print("[PASS] hpc-sge qcheck.py: overview, planner, wait-vs-starved-vs-unrunnable diagnosis, and input guards")
 
 
 def test_no_secrets_or_hardcoded_home():
@@ -276,6 +499,7 @@ if __name__ == "__main__":
     test_bus()
     test_mcp_optional_pack()
     test_hpc_and_worktrees_scripts()
+    test_qcheck()
     test_no_secrets_or_hardcoded_home()
     sys.path.insert(0, str(REPO / "tests"))
     import security_tests

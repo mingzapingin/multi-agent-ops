@@ -31,7 +31,7 @@ Your agent will ask a few setup questions, create your gitignored local configs 
 |---|---|
 | **`mcp/`** | Per-repo tiered MCP governance (`allow` / `ask` / `deny` tool lists), multi-agent sealed-repo audits, and a generic `stdio_http_bridge.py` for Streamable HTTP MCP servers that require auth headers in Antigravity. |
 | **`worktrees/`** | Parallel "supervisor + 1 git worktree per task" workflow (`main_lock.sh`, `worktree_new.sh`, `worktree_merge.sh` with pre-merge symlink guard and post-merge directory tripwire). |
-| **`hpc-sge/`** | Grid Engine / HPC helpers (`agent_cpu.sh` for login-node CPU reaper budgets across `claude`/`agy`/`codex`, smart `qwait.sh`, `job.qsub` template, `RULES.hpc.md`). |
+| **`hpc-sge/`** | Grid Engine / HPC helpers (`agent_cpu.sh` for login-node CPU reaper budgets across `claude`/`agy`/`codex`, `qcheck.py` for queue crowdedness, `--plan`, and wait-vs-unrunnable diagnosis, smart `qwait.sh`, `job.qsub` template, `RULES.hpc.md`). |
 
 ---
 
@@ -68,12 +68,13 @@ Recent hardening across every module (covered by `tests/security_tests.py`):
 - **MCP bridge & sealed repos (`mcp/`):**
   - `stdio_http_bridge.py` takes URLs only from the installed `servers.yaml`, requires registered non-writable helpers (with optional `helper_sha256` pin), disables HTTP redirects and plain-HTTP proxies, filters every `tools/list` reply regardless of reply ID, and allowlists MCP methods.
   - `mcp_setup.py --user` denies running/editing headers helpers by hand; `check_mcp.py` scans URLs and inline args for embedded keys and fails closed on `literature: sealed` repos across Claude, Antigravity, and Codex (`web_search = "disabled"`).
-- **HPC waiter (`hpc-sge/`):**
-  - `qwait.sh` validates numeric intervals (min 10 s) and exits `5` (`UNKNOWN`) after consecutive `qstat` failures rather than falsely treating a scheduler hiccup as job completion.
+- **HPC helpers (`hpc-sge/`):**
+  - `qwait.sh` validates numeric intervals (min 10 s), exits `5` (`UNKNOWN`) after consecutive `qstat` failures rather than falsely treating a scheduler hiccup as job completion, and calls `qcheck.py` when a job hits `max_qw`.
+  - `qcheck.py` is strictly read-only (`qstat`, `qhost`, `qconf -sq`, verification-only `qalter -w v`), rejects non-numeric job IDs and option-like usernames (exit `64`), and separates queue pressure from requests starving on idle nodes.
 
 ## Requirements
 - **Python ≥ 3.11** (for `tomllib` in `sync_agents.py`, `check_agents.py`, `mcp_setup.py`, `check_mcp.py`) + **PyYAML** (`pip install pyyaml`).
-- `bus/bin/bus.py` and `guards/bin/agy_pretool_guard.py` are **stdlib-only** (and `bus.py` runs even on Python 3.6+).
+- `bus/bin/bus.py`, `guards/bin/agy_pretool_guard.py`, and `hpc-sge/bin/qcheck.py` are **stdlib-only** (`bus.py` and `qcheck.py` run even on Python 3.6+).
 - Run the self-contained fake-`$HOME` test & security regression suite (`tests/run_tests.py` + `tests/security_tests.py`) anytime:
   ```bash
   python3 tests/run_tests.py
