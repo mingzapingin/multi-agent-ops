@@ -20,6 +20,24 @@ import sys
 
 sys.dont_write_bytecode = True
 
+SECRET_CMD_RULES = [
+    ("secret-credentials",
+     re.compile(r"(?:credentials\.env|\.config/[^/\s\"']+/credentials|\.claude/\.credentials\.json)", re.IGNORECASE),
+     "accessing credentials files in shell commands is denied by API-key policy."),
+    ("secret-dotenv",
+     re.compile(r"(?:^|[\s/\"'=])\.env(?=$|[\s\"'|;&>])"),
+     "accessing .env files in shell commands is denied by API-key policy."),
+    ("secret-ssh-gnupg",
+     re.compile(r"(?:^|[\s/\"'=])\.(?:ssh|gnupg)(?=$|[/\s\"'|;&>])"),
+     "accessing ~/.ssh or ~/.gnupg in shell commands is denied by API-key policy."),
+    ("secret-agent-login",
+     re.compile(r"(?:\.codex/auth\.json|antigravity-oauth-token|\.config/antigravity)", re.IGNORECASE),
+     "accessing AI agent login files in shell commands is denied by API-key policy."),
+    ("secret-envvar",
+     re.compile(r"(?:_API_KEY|_SECRET|_PASSWORD)"),
+     "referencing *_API_KEY*, *_SECRET*, or *_PASSWORD* in shell commands is denied by API-key policy."),
+]
+
 COMMON_GIT_RULES = [
     ("git-clean", re.compile(r"\bgit\b[^\n;|&]*\bclean\b"),
      "git clean can delete untracked and ignored data directories."),
@@ -41,8 +59,8 @@ WORKTREE_RULES = [
 ]
 
 PROFILES = {
-    "common": COMMON_GIT_RULES,
-    "worktrees": COMMON_GIT_RULES + WORKTREE_RULES,
+    "common": SECRET_CMD_RULES + COMMON_GIT_RULES,
+    "worktrees": SECRET_CMD_RULES + COMMON_GIT_RULES + WORKTREE_RULES,
 }
 WHY = {name: why for name, _, why in PROFILES["worktrees"]}
 WHY["git-alias"] = "defining a git alias can hide a forbidden git command."
@@ -230,6 +248,9 @@ def _check_tokens(cmd, profile, depth=0):
     for i, t in enumerate(toks):
         if not isinstance(t, Word):
             continue
+        for sname, spat, _ in SECRET_CMD_RULES:
+            if spat.search(t.text):
+                return sname
         if "hookspath" in t.text.lower():
             return "hooksPath"
         for sub in t.subs:
@@ -298,7 +319,7 @@ def main():
         payload = {}
     cmd = _command_from(payload)
     name, why = check_command(cmd, a.profile) if cmd else (None, None)
-    reason = "Blocked by multi-agent-ops git-safety guard ({}): {}".format(name, why)
+    reason = "Blocked by multi-agent-ops pretool guard ({}): {}".format(name, why)
     if a.format == "claude":
         if name:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",

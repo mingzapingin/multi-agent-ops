@@ -58,12 +58,15 @@ def test_pretool_guard():
            "git -c core.hooks\"\"Path=/dev/null commit -m x", "git -c alias.x=cl''ean x", "git config alias.x '!rm -rf .'",
            "bash -c \"git cl''ean -f\"", "eval \"git st''ash\"", "echo \"$(git cl''ean -f)\"", "/usr/bin/g''it cl''ean",
            "git cl\\\nean -fd", "bash <<EOF\ngit cl''ean -f\nEOF", "git sw''itch main", "git merge w''t/t1",
-           "git commit -m 'unbalanced"]
+           "git commit -m 'unbalanced",
+           "cat ~/.config/svc/cred''entials.env", "cat ~/.env", "bash -c 'cat ~/.s\"\"sh/id_rsa'",
+           "cat ~/.codex/auth.json", "echo $MY_API_KEY", "echo $DB_PASSWORD"]
     for c in bad:
         assert decide(c) == "deny", c
         assert decide(c, "claude") == "deny", c
     good = ["git status -sb", "git commit -m 'non-n note; see -note' -- a", "git commit -am x",
             "git log -n 5", "git diff 2>&1 | head", "git config --get user.name", "echo '$x'", "ls -n", "python3 -c 'print(1)'",
+            "cat README.md", "source env/activate.sh", "ls .venv", "cat .env.example",
             "git commit -m \"$(cat <<'EOF'\nDon't lose \"git\" data\n\nit's fine\nEOF\n)\" -- a.py"]
     for c in good:
         assert decide(c) == "ask", c

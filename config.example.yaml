@@ -14,7 +14,8 @@ supervisor_dirs:
 python_bin: python3
 
 # Commands Antigravity may keep auto-allowing besides the built-in safe list (pwd, ls, date, git status, ...).
-# sync_agents.py removes every other auto-allow rule. Never list anything that prints files or runs other code.
+# sync_agents.py removes every other auto-allow rule. Never list anything that prints arbitrary files or runs arbitrary code.
+# Safe workflow examples: ["git add", "git commit", "git show", "chmod", "bash -n", "python3 -m py_compile", "qstat", "qsub"]
 agy_safe_commands: []
 
 # true = agents are denied editing this toolkit (core, guards, mcp, worktrees, hpc-sge, bus/bin, config.yaml), whose

@@ -278,7 +278,7 @@ def agy_unsafe_allow(rule, safe=frozenset(AGY_SAFE)):
         return True
     if not rule.startswith("command"):
         return False
-    m = re.fullmatch(r"command\(([A-Za-z0-9 ._/=-]+)\)", rule)
+    m = re.fullmatch(r"command\(([A-Za-z0-9 ._/=+-]+)\)", rule)
     words = m.group(1).split() if m else []
     return not any(" ".join(words[:n]) in safe for n in range(1, len(words) + 1))
 

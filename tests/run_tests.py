@@ -109,11 +109,12 @@ def test_guards():
     guard = [PY, str(REPO / "guards/bin/agy_pretool_guard.py"), "--profile", "worktrees"]
     for cmd in ("git clean -fd", "git \\\n clean -fd", "git stash", "git commit --no-verify -m x",
                 "git commit -n -m x", "git commit -amn x", "git switch main", "git checkout wt/task1",
-                "git merge wt/task1", "git reset wt/task1", "git config core.hooksPath /tmp"):
+                "git merge wt/task1", "git reset wt/task1", "git config core.hooksPath /tmp",
+                "cat ~/.config/svc1/credentials.env", "cat ~/.env", "ls ~/.ssh", "echo $OPENAI_API_KEY"):
         r = run(guard, stdin_text=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}))
         out = json.loads(r.stdout)
         assert r.returncode == 0 and out.get("decision") == "deny", (cmd, out)
-    for cmd in ("git status -sb", "git commit -m 'non-zero note' -- README.md", "cat ~/.config/svc1/credentials.env"):
+    for cmd in ("git status -sb", "git commit -m 'non-zero note' -- README.md", "cat README.md", "source env/activate.sh"):
         r = run(guard, stdin_text=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}))
         assert r.returncode == 0 and json.loads(r.stdout) == {"decision": "ask"}, (cmd, r.stdout)
 
