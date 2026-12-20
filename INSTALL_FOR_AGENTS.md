@@ -21,8 +21,8 @@ Copy the `*.example.yaml` templates to their gitignored local paths and fill in 
 
 Confirm `git status` shows none of those local config files as tracked.
 
-## Step 3 — Run the self-contained test suite
-Run the fake-`$HOME` test suite before touching anything outside this repo:
+## Step 3 — Run the self-contained test & vulnerability suite
+Run the fake-`$HOME` test suite (which executes both functional tests and all 9 security/vulnerability regression suites in `tests/security_tests.py`) before touching anything outside this repo:
 ```bash
 <python_bin> tests/run_tests.py
 ```
@@ -42,9 +42,13 @@ All tests must pass (`ALL TESTS PASSED`).
 <python_bin> core/bin/check_agents.py
 ```
 
-Read the dry run with the user before applying: it lists every Antigravity auto-allow rule that will be removed (keep a
-harmless one by adding it to `agy_safe_commands` in `config.yaml`). Sync never runs by itself; after changing or pulling
-this repo, review `git log -p core/` and rerun it. In a deployed copy set `protect_toolkit: true` in `config.yaml`.
+Read the dry run with the user before applying: it lists every Antigravity auto-allow rule that will be removed. To
+avoid repetitive prompts safely, add non-file-printing workflow commands to `agy_safe_commands` in `config.yaml` (e.g.,
+`git add`, `git commit`, `git show`, `chmod`, `bash -n`, `python3 -m py_compile`, `qstat`, `qsub`, and exact absolute
+paths to `hpc-sge/bin/qcheck.py` / `qwait.sh` / `agent_cpu.sh` or read-only `bus/bin/bus.py check|board|whoami|read`),
+while keeping `cat`/`head`/`tail`/`grep`/`python`/`bash`/`rm`/`git push` out of the allowlist. Sync never runs by
+itself; after changing or pulling this repo, review `git log -p core/` and rerun it. In a deployed copy set
+`protect_toolkit: true` in `config.yaml`.
 
 For **Claude Code**, also tell the user to add one `@` import line to `~/.claude/CLAUDE.md` pointing to `<abs-path>/core/RULES.md` (and optionally `<abs-path>/hpc-sge/RULES.hpc.md` if using the HPC pack).
 
@@ -66,5 +70,5 @@ For each project repo the user wants managed:
 4. *(If `mcp/` selected)* Add the repo to `mcp/repos.yaml` and run `mcp/bin/mcp_setup.py <repo> --apply`.
 
 ## Step 6 — 30-second live smoke test (after restarting CLIs)
-1. In an onboarded repo, confirm `git stash list` is blocked before execution and `git status -sb` passes.
+1. In an onboarded repo, confirm `git stash list` and `cat ~/.config/svc/credentials.env` are blocked before execution, while `git status -sb` passes.
 2. From a supervisor directory (your own terminal, or a session started there), post a test ping via `bus/bin/bus.py post --to <repo> --subject "Bus smoke test"`, send a prompt in that repo's Claude or Antigravity session, verify the 1-line header ping arrives once and debounces to 0 tokens on the next turn, then `bus.py ack <id>`.

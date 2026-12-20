@@ -10,8 +10,8 @@ commands across **Claude Code**, **Antigravity (`agy`)**, and **Codex**.
    - Install in a repository via `git config core.hooksPath <hooks-dir>` (`pre-commit`: `exec <abs-path>/git_guard.sh --staged commit`; `pre-merge-commit`: `exec <abs-path>/git_guard.sh --staged merge`). The older form that pipes `git diff --cached --raw --no-renames` into `git_guard.sh commit` still works but refuses any file name git has to quote (accents, quotes, tabs).
    - Add directories with `GIT_GUARD_EXTRA_DIRS="dir1|path/to/dir2"` (literal paths, additive only). Unknown refs and unreadable input are refused.
 2. **Pre-execution CLI guards:**
-   - **Claude Code:** merge `templates/claude_settings.json` into `<repo>/.claude/settings.json` (set the absolute path in the `PreToolUse` hook). The deny patterns only match text; the hook reads the real git subcommand and flags.
-   - **Antigravity:** copy `templates/agy_hooks.json` to `<repo>/.agents/hooks.json` (set absolute path to `guards/bin/agy_pretool_guard.py`). Returns `"deny"` on forbidden git commands and `"ask"` otherwise (respects `Always Allow` cache without weakening secret-read prompts).
+   - **Claude Code:** merge `templates/claude_settings.json` into `<repo>/.claude/settings.json` (set the absolute path in the `PreToolUse` hook). The deny patterns only match text; the hook reads the real git subcommand/flags and also denies shell commands referencing secret paths (`credentials.env`, `~/.env`, `~/.ssh`, `~/.gnupg`, agent login files, `*_API_KEY*`/`*_SECRET*`/`*_PASSWORD*`).
+   - **Antigravity:** copy `templates/agy_hooks.json` to `<repo>/.agents/hooks.json` (set absolute path to `guards/bin/agy_pretool_guard.py`). Returns `"deny"` on forbidden git commands and secret-path/key-name commands (including quote-split and `bash -c` evasions), and `"ask"` otherwise (respects `Always Allow` cache without weakening file-printing prompts).
    - **Codex:** `core/bin/sync_agents.py` automatically writes forbidden-only prefix rules (`git clean`, `git stash`, `git switch`) to `~/.codex/rules/multi_agent_git_safety.rules`.
 
 ## What this does not stop
